@@ -1,14 +1,49 @@
-import React, { useState } from 'react';
-import { CheckCircle2, MessageSquarePlus, Star, X } from 'lucide-react';
-import { useReviews, useSubmitReview } from '../../hooks';
+import React, { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { CheckCircle2, ChevronLeft, ChevronRight, MessageSquarePlus, ShieldAlert, Star, X } from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+  useProducts,
+  usePublicSettings,
+  useReviewEligibility,
+  useReviews,
+  useSubmitReview,
+} from '../../hooks';
+import { useAuthStore } from '../../stores';
 import type { ReviewMedia } from '../../types';
 
-export const CustomerReviewsSection: React.FC = () => {
-  const { data: reviewsRes, isLoading } = useReviews();
+export interface CustomerReviewsSectionProps {
+  productId?: string;
+  productName?: string;
+}
+
+export const CustomerReviewsSection: React.FC<CustomerReviewsSectionProps> = ({
+  productId,
+  productName,
+}) => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { customer, isAuthenticated } = useAuthStore();
+
+  const { data: productsRes } = useProducts({ perPage: 4 });
+  const defaultProduct = (productsRes?.data ?? []).find(
+    (p) => !p.name.includes('[Demo Placeholder]') && p.status === 'published',
+  );
+  const effectiveProductId = productId ?? defaultProduct?.id;
+  const effectiveProductName = productName ?? defaultProduct?.name;
+
+  const { data: reviewsRes, isLoading } = useReviews(
+    productId ? { productId } : undefined,
+  );
+  const { data: eligibility, isLoading: loadingEligibility } = useReviewEligibility(
+    effectiveProductId,
+    isAuthenticated,
+  );
+  const { data: settings } = usePublicSettings();
   const submitMutation = useSubmitReview();
 
-  // Review submission modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [eligibilityNotice, setEligibilityNotice] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [rating, setRating] = useState(5);
   const [hoverRating, setHoverRating] = useState(0);
@@ -17,9 +52,11 @@ export const CustomerReviewsSection: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const handledWriteReviewRef = useRef(false);
 
-  // Lightbox state
   const [lightboxMedia, setLightboxMedia] = useState<ReviewMedia | null>(null);
+  const carouselRef = useRef<HTMLDivElement>(null);
+  const [activeSlide, setActiveSlide] = useState(0);
   const [submittedPending, setSubmittedPending] = useState<{
     id: string;
     displayName: string;
@@ -35,11 +72,85 @@ export const CustomerReviewsSection: React.FC = () => {
     }
   });
 
+  // Handle post-login redirect back (?writeReview=1) cleanly once
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (
+      handledWriteReviewRef.current ||
+      params.get('writeReview') !== '1' ||
+      !isAuthenticated ||
+      loadingEligibility ||
+      !eligibility
+    ) {
+      return;
+    }
+    handledWriteReviewRef.current = true;
+
+    const reviewsEl = document.getElementById('reviews');
+    if (reviewsEl) {
+      reviewsEl.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    if (eligibility.eligible) {
+      setEligibilityNotice(null);
+      if (customer?.name && !displayName) {
+        setDisplayName(customer.name);
+      }
+      setIsModalOpen(true);
+    } else if (eligibility.reason === 'already_reviewed') {
+      setEligibilityNotice(
+        `You have already submitted a verified review for ${effectiveProductName || 'your delivered order'}.`,
+      );
+    } else if (eligibility.reason === 'purchase_required') {
+      setEligibilityNotice(
+        `Only customers with a delivered order containing ${effectiveProductName || 'this product'} can submit a verified review.`,
+      );
+    }
+  }, [
+    location.search,
+    isAuthenticated,
+    loadingEligibility,
+    eligibility,
+    customer?.name,
+    displayName,
+    effectiveProductName,
+  ]);
+
   const reviews = reviewsRes?.data || [];
   const stats = reviewsRes?.stats || {
-    averageRating: 5.0,
+    averageRating: 0,
     totalReviews: reviews.length,
-    ratingDistribution: { 5: reviews.length, 4: 0, 3: 0, 2: 0, 1: 0 },
+    ratingDistribution: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+  };
+
+  const handleOpenWriteReview = () => {
+    setEligibilityNotice(null);
+
+    if (!isAuthenticated || !customer) {
+      const params = new URLSearchParams(location.search);
+      params.set('writeReview', '1');
+      const returnPath = `${location.pathname}?${params.toString()}#reviews`;
+      toast('Please sign in to submit a verified purchase review.');
+      navigate(`/login?redirect=${encodeURIComponent(returnPath)}`, {
+        state: { from: returnPath },
+      });
+      return;
+    }
+
+    if (eligibility && !eligibility.eligible) {
+      const msg =
+        eligibility.reason === 'already_reviewed'
+          ? `You have already submitted a review for your delivered order of ${effectiveProductName || 'this product'}.`
+          : `Only customers who have purchased and received ${effectiveProductName || 'this product'} (Delivered order) can submit a review.`;
+      setEligibilityNotice(msg);
+      toast.error(msg);
+      return;
+    }
+
+    if (customer.name && !displayName) {
+      setDisplayName(customer.name);
+    }
+    setIsModalOpen(true);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -53,6 +164,11 @@ export const CustomerReviewsSection: React.FC = () => {
     e.preventDefault();
     setFormError(null);
     setFormSuccess(null);
+
+    if (!isAuthenticated || !customer) {
+      handleOpenWriteReview();
+      return;
+    }
 
     if (displayName.trim().length < 2) {
       setFormError('Please provide your name (at least 2 characters).');
@@ -69,6 +185,8 @@ export const CustomerReviewsSection: React.FC = () => {
 
     try {
       const created = await submitMutation.mutateAsync({
+        productId: effectiveProductId,
+        orderId: eligibility?.eligibleOrderId ?? undefined,
         displayName: displayName.trim(),
         rating,
         title: title.trim(),
@@ -79,125 +197,126 @@ export const CustomerReviewsSection: React.FC = () => {
       setSubmittedPending((prev) => {
         const next = [
           {
-            id: created?.id || String(Date.now()),
-            displayName: displayName.trim(),
-            rating,
-            title: title.trim(),
-            body: body.trim(),
+            id: created.id,
+            displayName: created.displayName,
+            rating: created.rating,
+            title: created.title,
+            body: created.body,
           },
           ...prev,
-        ].slice(0, 3);
+        ];
         try {
           sessionStorage.setItem('yh_pending_reviews', JSON.stringify(next));
         } catch {
-          // ignore sessionStorage limits
+          // ignore storage quota errors
         }
         return next;
       });
 
-      setFormSuccess('Thank you! Your review has been saved to the database and will appear publicly once approved by an administrator.');
-      // Reset fields
-      setDisplayName('');
+      setFormSuccess(
+        'Thank you! Your verified purchase review has been submitted and is awaiting admin moderation.',
+      );
       setTitle('');
       setBody('');
       setFiles([]);
-      setRating(5);
-      setTimeout(() => {
+
+      window.setTimeout(() => {
         setIsModalOpen(false);
         setFormSuccess(null);
-      }, 3500);
+      }, 2400);
     } catch (err: any) {
-      const errMsg =
+      setFormError(
         err?.response?.data?.message ||
-        err?.message ||
-        'Could not submit review. Please check your submission.';
-      setFormError(errMsg);
+          err?.message ||
+          'Unable to submit review. Please ensure you have a delivered order for this product.',
+      );
     }
+  };
+
+  const cmsReviews = settings?.cmsConfig?.reviewsSection;
+  const reviewsEyebrow = cmsReviews?.eyebrow?.trim() || 'CUSTOMER REVIEWS';
+  const reviewsTitle = cmsReviews?.title?.trim() || 'Verified Customer Reviews';
+
+  const scrollToReview = (idx: number) => {
+    const track = carouselRef.current;
+    if (!track || reviews.length === 0) return;
+    const clamped = Math.max(0, Math.min(reviews.length - 1, idx));
+    const card = track.children[clamped] as HTMLElement | undefined;
+    if (card) {
+      track.scrollTo({ left: card.offsetLeft, behavior: 'smooth' });
+      setActiveSlide(clamped);
+    }
+  };
+
+  const handleTrackScroll = () => {
+    const track = carouselRef.current;
+    if (!track || track.children.length === 0) return;
+    const first = track.children[0] as HTMLElement;
+    const step = Math.max(1, first.offsetWidth + 14);
+    const idx = Math.round(track.scrollLeft / step);
+    setActiveSlide(Math.max(0, Math.min(reviews.length - 1, idx)));
   };
 
   return (
     <section className="reviews-section" id="reviews">
       <div className="reviews-header-block">
-        <div>
-          <span className="eyebrow" style={{ color: '#7f6d57', marginBottom: '12px' }}>
-            AUTHENTIC CUSTOMER TESTIMONIALS
-          </span>
-          <h2 style={{ fontFamily: 'Cormorant Garamond, serif', fontSize: 'clamp(32px, 3.5vw, 50px)' }}>
-            Real rituals. <em>Genuine results.</em>
-          </h2>
-          <p style={{ fontSize: '15px', color: '#686257', marginTop: '8px' }}>
-            Unfiltered feedback from customers experiencing Yoginee Bhringa Hair Oil.
-          </p>
+        <div className="reviews-header-title-wrap">
+          <span className="eyebrow">{reviewsEyebrow}</span>
+          <h2>{reviewsTitle}</h2>
         </div>
 
-        <div style={{ display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="reviews-header-actions">
           <div className="reviews-summary-card">
-            <div className="reviews-score-huge">{stats.averageRating.toFixed(1)}</div>
+            <span className="reviews-score-compact">
+              {stats.totalReviews > 0 ? stats.averageRating.toFixed(1) : '—'}
+            </span>
             <div>
               <div className="reviews-stars-row">
                 {[1, 2, 3, 4, 5].map((s) => (
                   <Star
                     key={s}
-                    size={17}
-                    fill={s <= Math.round(stats.averageRating) ? '#c79f47' : 'none'}
+                    size={13}
+                    fill={stats.totalReviews > 0 && s <= Math.round(stats.averageRating) ? '#c79f47' : 'none'}
                     color="#c79f47"
                   />
                 ))}
               </div>
-              <div style={{ fontSize: '12px', color: '#6e685d', fontWeight: 500 }}>
-                Based on {stats.totalReviews} verified {stats.totalReviews === 1 ? 'review' : 'reviews'}
-              </div>
+              <span className="reviews-count-label">
+                {stats.totalReviews > 0
+                  ? `${stats.totalReviews} ${stats.totalReviews === 1 ? 'review' : 'reviews'}`
+                  : 'No reviews yet'}
+              </span>
             </div>
           </div>
 
           <button
             type="button"
-            className="primary-button"
-            onClick={() => setIsModalOpen(true)}
-            style={{ minHeight: '48px', padding: '12px 20px', gap: '10px' }}
+            className="primary-button reviews-write-btn"
+            onClick={handleOpenWriteReview}
           >
-            <MessageSquarePlus size={18} /> Write a Review
+            <MessageSquarePlus size={15} /> Write Review
           </button>
         </div>
       </div>
 
+      {eligibilityNotice && (
+        <div role="status" className="reviews-notice-box">
+          <ShieldAlert size={16} />
+          <span>{eligibilityNotice}</span>
+        </div>
+      )}
+
       {/* ── Reviews submitted in this session awaiting Admin approval ── */}
       {submittedPending.filter((sp) => !reviews.some((r) => r.id === sp.id)).length > 0 && (
-        <div style={{ marginBottom: '22px', display: 'grid', gap: '12px' }}>
+        <div className="reviews-pending-list">
           {submittedPending
             .filter((sp) => !reviews.some((r) => r.id === sp.id))
             .map((sp) => (
-              <div
-                key={sp.id}
-                style={{
-                  background: '#fffbeb',
-                  border: '1px solid #f59e0b66',
-                  padding: '14px 18px',
-                  borderRadius: '6px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '12px',
-                  flexWrap: 'wrap',
-                }}
-              >
+              <div key={sp.id} className="reviews-pending-item">
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <strong>{sp.title}</strong>
-                    <span
-                      style={{
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        background: '#fef3c7',
-                        color: '#92400e',
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                      }}
-                    >
-                      Pending Admin Approval
-                    </span>
-                  </div>
-                  <p style={{ fontSize: '13px', color: '#5c534a', marginTop: '4px' }}>
+                  <strong>{sp.title}</strong>{' '}
+                  <span className="reviews-pending-pill">Pending Approval</span>
+                  <p>
                     &ldquo;{sp.body}&rdquo; &mdash; {sp.displayName} ({sp.rating}/5)
                   </p>
                 </div>
@@ -206,102 +325,132 @@ export const CustomerReviewsSection: React.FC = () => {
         </div>
       )}
 
-      {/* ── Reviews Cards Grid ── */}
+      {/* ── Compact Horizontal Scrolling Reviews Carousel ── */}
       {isLoading ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: '#888' }}>
-          Loading verified reviews...
-        </div>
+        <div className="reviews-empty-box">Loading verified reviews...</div>
       ) : reviews.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '50px 20px', background: 'var(--chalk)', border: '1px solid var(--line)' }}>
-          <p style={{ fontSize: '16px', color: '#666' }}>No reviews published yet. Be the first to share your experience!</p>
+        <div className="reviews-empty-box">
+          <p>No reviews published yet. Delivered customers can share their feedback first.</p>
           <button
             type="button"
-            className="primary-button"
-            onClick={() => setIsModalOpen(true)}
-            style={{ marginTop: '16px' }}
+            className="primary-button reviews-write-btn"
+            onClick={handleOpenWriteReview}
           >
             Write the First Review
           </button>
         </div>
       ) : (
-        <div className="reviews-grid">
-          {reviews.map((rev) => (
-            <article key={rev.id} className="review-item-card">
-              <div>
-                <div className="review-card-meta">
-                  <div className="reviews-stars-row">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <Star
-                        key={s}
-                        size={15}
-                        fill={s <= rev.rating ? '#c79f47' : 'none'}
-                        color="#c79f47"
-                      />
-                    ))}
-                  </div>
-                  <time style={{ fontSize: '12px', color: '#8c8579' }}>
-                    {new Date(rev.createdAt).toLocaleDateString('en-IN', {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}
-                  </time>
-                </div>
-
-                <h4>{rev.title}</h4>
-                <p>{rev.body}</p>
-
-                {rev.media && rev.media.length > 0 && (
-                  <div className="review-media-gallery">
-                    {rev.media.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setLightboxMedia(m)}
-                        style={{ border: 0, padding: 0, background: 'none' }}
-                        aria-label="View photo attachment"
-                      >
-                        {m.mediaType === 'video' ? (
-                          <div
-                            className="review-media-thumb"
-                            style={{ background: '#242321', display: 'grid', placeItems: 'center', color: 'var(--gold)' }}
-                          >
-                            ▶
-                          </div>
-                        ) : (
-                          <img
-                            src={m.thumbnailPath || m.filePath}
-                            alt={m.caption || rev.title}
-                            className="review-media-thumb"
+        <div className="reviews-carousel-wrap">
+          <div
+            ref={carouselRef}
+            onScroll={handleTrackScroll}
+            className="reviews-carousel-track"
+            role="region"
+            aria-label="Customer reviews carousel"
+          >
+            {reviews.map((rev) => {
+              const isVerifiedPurchase = Boolean(rev.isVerifiedPurchase ?? rev.isVerifiedBuyer);
+              return (
+                <article key={rev.id} className="review-item-card">
+                  <div>
+                    <div className="review-card-meta">
+                      <div className="reviews-stars-row">
+                        {[1, 2, 3, 4, 5].map((s) => (
+                          <Star
+                            key={s}
+                            size={13}
+                            fill={s <= rev.rating ? '#c79f47' : 'none'}
+                            color="#c79f47"
                           />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                        ))}
+                      </div>
+                      <time>
+                        {new Date(rev.createdAt).toLocaleDateString('en-IN', {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </time>
+                    </div>
 
-              <div
-                style={{
-                  borderTop: '1px solid var(--line)',
-                  paddingTop: '12px',
-                  marginTop: '16px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
+                    <h4>{rev.title}</h4>
+                    <p className="review-card-excerpt">{rev.body}</p>
+                  </div>
+
+                  <div className="review-card-footer">
+                    <div className="review-author">
+                      <span>{rev.displayName}</span>
+                      {isVerifiedPurchase && (
+                        <span className="verified-tag">
+                          <CheckCircle2 size={10} /> Verified
+                        </span>
+                      )}
+                    </div>
+
+                    {rev.media && rev.media.length > 0 && (
+                      <div className="review-media-gallery">
+                        {rev.media.slice(0, 2).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setLightboxMedia(m)}
+                            className="review-media-trigger"
+                            aria-label="View review attachment"
+                          >
+                            {m.mediaType === 'video' ? (
+                              <span className="review-media-thumb review-media-video-pill">▶</span>
+                            ) : (
+                              <img
+                                src={m.thumbnailPath || m.filePath}
+                                alt={m.caption || rev.title}
+                                className="review-media-thumb"
+                              />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {reviews.length > 1 && (
+            <div className="reviews-carousel-controls">
+              <button
+                type="button"
+                className="reviews-nav-btn"
+                aria-label="Previous review"
+                disabled={activeSlide === 0}
+                onClick={() => scrollToReview(activeSlide - 1)}
               >
-                <div className="review-author">
-                  <span>{rev.displayName}</span>
-                  {rev.isVerifiedBuyer && (
-                    <span className="verified-tag">
-                      <CheckCircle2 size={11} style={{ display: 'inline', marginRight: '2px' }} /> Verified Buyer
-                    </span>
-                  )}
-                </div>
+                <ChevronLeft size={14} />
+              </button>
+              <div className="reviews-dots" role="tablist" aria-label="Review slides">
+                {reviews.map((r, idx) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSlide === idx}
+                    aria-label={`Review ${idx + 1}`}
+                    className={`reviews-dot ${activeSlide === idx ? 'is-active' : ''}`}
+                    onClick={() => scrollToReview(idx)}
+                  />
+                ))}
               </div>
-            </article>
-          ))}
+              <button
+                type="button"
+                className="reviews-nav-btn"
+                aria-label="Next review"
+                disabled={activeSlide >= reviews.length - 1}
+                onClick={() => scrollToReview(activeSlide + 1)}
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -354,11 +503,16 @@ export const CustomerReviewsSection: React.FC = () => {
             </button>
 
             <span className="eyebrow" style={{ color: '#7f6d57', marginBottom: '8px' }}>
-              COMMUNITY FEEDBACK
+              VERIFIED PURCHASE REVIEW
             </span>
-            <h3 id="write-review-title" style={{ fontFamily: 'Cormorant Garamond, serif', fontSize: '28px', marginBottom: '16px' }}>
+            <h3 id="write-review-title" style={{ fontFamily: "'Times New Roman', Times, serif", fontSize: '28px', marginBottom: '12px' }}>
               Share Your Yoginee Experience
             </h3>
+            {effectiveProductName && (
+              <p style={{ fontSize: '13px', color: '#6b6154', marginBottom: '16px' }}>
+                Reviewing: <strong>{effectiveProductName}</strong>
+              </p>
+            )}
 
             {formSuccess ? (
               <div style={{ padding: '20px', background: '#e3ebd8', border: '1px solid #c2d6b0', color: '#2d5e21', borderRadius: '4px' }}>
@@ -438,7 +592,7 @@ export const CustomerReviewsSection: React.FC = () => {
                     rows={4}
                     value={body}
                     onChange={(e) => setBody(e.target.value)}
-                    placeholder="Describe how Yoginee Bhringa Hair Oil worked for your scalp ritual..."
+                    placeholder="Describe how this product worked for your daily ritual..."
                     style={{ width: '100%', padding: '10px 12px', border: '1px solid var(--line)', background: '#fff', fontSize: '15px' }}
                   />
                 </div>

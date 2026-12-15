@@ -56,6 +56,37 @@ function buildUrl(path: string, params?: RequestOptions['params']): string {
   return url.toString();
 }
 
+function parseErrorResponse(status: number, payload: Record<string, unknown>): HttpClientError {
+  const errors = payload.errors as Record<string, string[]> | undefined;
+  const firstFieldError = errors
+    ? Object.values(errors)
+        .flat()
+        .find((m) => typeof m === 'string' && m.trim().length > 0)
+    : undefined;
+  const topMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+  const isGenericValidationMsg =
+    !topMessage ||
+    topMessage === 'The given data was invalid.' ||
+    /^\s*The file failed to upload\.?/i.test(topMessage) ||
+    /\(and \d+ more error/.test(topMessage);
+
+  const message =
+    (isGenericValidationMsg ? firstFieldError || topMessage : topMessage || firstFieldError) ||
+    (status === 413
+      ? 'Upload failed: file exceeds the server maximum upload size limit (HTTP 413).'
+      : `Request failed with status ${status}`);
+
+  return new HttpClientError(message, status, errors);
+}
+
+function unwrapEnvelope<T>(payload: Record<string, unknown>): T {
+  // Laravel standard envelope `{ data: ... }` or direct payload
+  if ('data' in payload && !('meta' in payload) && !('customer' in payload)) {
+    return payload.data as T;
+  }
+  return payload as unknown as T;
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { params, body, headers: customHeaders, ...rest } = options;
   const method = (rest.method ?? 'GET').toUpperCase();
@@ -99,16 +130,59 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
-    const message =
-      (typeof payload.message === 'string' && payload.message) ||
-      `Request failed with status ${response.status}`;
-    const errors = payload.errors as Record<string, string[]> | undefined;
-    throw new HttpClientError(message, response.status, errors);
+    throw parseErrorResponse(response.status, payload);
   }
 
-  // Laravel standard envelope `{ data: ... }` or direct payload
-  if ('data' in payload && !('meta' in payload)) {
-    return payload.data as T;
+  return unwrapEnvelope<T>(payload);
+}
+
+export async function apiUploadWithProgress<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (percent: number) => void,
+): Promise<T> {
+  if (!getCookie('XSRF-TOKEN')) {
+    await initCsrfCookie();
   }
-  return payload as unknown as T;
+  const xsrf = getCookie('XSRF-TOKEN');
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', buildUrl(path));
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (xsrf) {
+      xhr.setRequestHeader('X-XSRF-TOKEN', xsrf);
+    }
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+    }
+    xhr.onload = () => {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : {};
+      } catch {
+        // Non-JSON response
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        resolve(unwrapEnvelope<T>(payload));
+      } else {
+        reject(parseErrorResponse(xhr.status, payload));
+      }
+    };
+    xhr.onerror = () => {
+      reject(
+        new HttpClientError(
+          'Unable to reach the Yoginee Healthcare backend server. Please verify the API connection.',
+          0,
+        ),
+      );
+    };
+    xhr.send(formData);
+  });
 }

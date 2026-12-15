@@ -1,20 +1,23 @@
 import type {
-  AdminActivity, AdminUser, AnnouncementBar, Banner, BannerPlacement, BrandContent, Cart, CartItem,
-  Category, Coupon, Customer, DashboardStats, FAQ, FulfillmentStatus, HomepageSection,
+  AdminActivity, AdminUser, AnnouncementBar, Banner, BannerPlacement, BotanicalIngredient, BrandContent, Cart, CartItem,
+  Category, Certificate, Coupon, Customer, DashboardStats, DoctorProfile, FAQ, FulfillmentStatus, HomepageSection,
   Order, PaginatedResponse, Paise, PaymentStatus, PolicyPage, Product, RefundStatus,
-  RevenueDataPoint, Review, ReviewsResponse, ReviewStatus, SiteSettings, TopProduct, Address,
+  RevenueDataPoint, Review, ReviewEligibility, ReviewsResponse, ReviewStatus,
+  ShippingPinRule, ShippingQuote, ShippingTariff, ShippingTariffCode, SiteSettings, TopProduct, Address,
+  WhatsAppAdminSettings, WhatsAppMessageLogItem,
 } from '../../types';
 import type {
-  CheckoutValidationResult, IAdminAuthService, IAdminBannerService, IAdminCategoryService,
-  IAdminContentService, IAdminCouponService, IAdminCustomerService, IAdminOrderService,
-  IAdminProductService, IAdminReviewService, IAdminSettingsService, IAuthService, IBannerService, ICartService,
-  ICategoryService, IContentService, ICouponService, IDashboardService, IMediaService,
-  IOrderService, IPaymentService, IRazorpayCreateOrderResponse,
-  IRazorpayVerifyPayload, IReviewService, ISettingsService, IWishlistService, MediaUploadOptions,
+  CheckoutPreviewResult, CheckoutValidationResult, IAdminAuthService, IAdminBannerService, IAdminBotanicalService, IAdminCategoryService,
+  IAdminCertificateService, IAdminContentService, IAdminCouponService, IAdminCustomerService, IAdminDoctorProfileService,
+  IAdminOrderService, IAdminProductService, IAdminReviewService, IAdminSettingsService, IAdminShippingConfig, IAdminShippingService, IAuthService,
+  IBannerService, IBotanicalService, ICartService, ICategoryService, ICertificateService, IContentService, ICouponService,
+  IDashboardService, IDoctorProfileService, IMediaService, IOrderService, IPaymentService, IRazorpayCreateOrderResponse,
+  IRazorpayFailedPayload, IRazorpayReconcileResponse, IRazorpayVerifyPayload, IReviewService, ISettingsService, IShippingService,
+  IWhatsAppAdminService, IWishlistService, MediaUploadOptions,
   MediaUploadResult, OrderFilters, ProductFilters,
   ReviewFilters, ReviewSubmitData,
 } from '../contracts';
-import { apiRequest, initCsrfCookie } from './httpClient';
+import { apiRequest, apiUploadWithProgress, initCsrfCookie } from './httpClient';
 
 /**
  * Laravel REST API Implementations.
@@ -140,11 +143,24 @@ export class ApiOrderService implements IOrderService, IAdminOrderService {
   validateCheckout(couponCode?: string): Promise<CheckoutValidationResult> {
     return apiRequest('/checkout/validate', { method: 'POST', body: { couponCode } });
   }
+  previewCheckout(data: {
+    items: { productId: string; variantId?: string | null; quantity: number }[];
+    pinCode?: string;
+    state?: string;
+    city?: string;
+    couponCode?: string;
+    paymentMethod?: 'razorpay' | 'cod';
+  }): Promise<CheckoutPreviewResult> {
+    return apiRequest('/checkout/preview', { method: 'POST', body: data });
+  }
   createOrder(data: {
     items: CartItem[];
     shippingAddress: Address;
     paymentMethod: 'razorpay' | 'cod';
     couponCode?: string;
+    checkoutSource?: 'cart' | 'buy_now';
+    whatsappOptIn?: boolean;
+    whatsappPhone?: string;
   }): Promise<Order> {
     return apiRequest('/orders', { method: 'POST', body: data });
   }
@@ -156,6 +172,9 @@ export class ApiOrderService implements IOrderService, IAdminOrderService {
   }
   getAll(filters: OrderFilters = {}): Promise<PaginatedResponse<Order>> {
     return apiRequest('/admin/orders', { params: { ...filters } });
+  }
+  getAttempts(filters: OrderFilters = {}): Promise<PaginatedResponse<Order>> {
+    return apiRequest('/admin/payment-attempts', { params: { ...filters } });
   }
   getById(id: string): Promise<Order | null> {
     return apiRequest(`/admin/orders/${id}`);
@@ -169,6 +188,18 @@ export class ApiOrderService implements IOrderService, IAdminOrderService {
   updateRefundStatus(id: string, status: RefundStatus, note?: string): Promise<Order> {
     return apiRequest(`/admin/orders/${id}/refund-status`, { method: 'PATCH', body: { status, note } });
   }
+  approveCancellationRequest(id: string, adminResponse?: string): Promise<Order> {
+    return apiRequest(`/admin/orders/${id}/cancellation-request/approve`, {
+      method: 'POST',
+      body: { adminResponse },
+    });
+  }
+  rejectCancellationRequest(id: string, adminResponse?: string): Promise<Order> {
+    return apiRequest(`/admin/orders/${id}/cancellation-request/reject`, {
+      method: 'POST',
+      body: { adminResponse },
+    });
+  }
 }
 
 export class ApiPaymentService implements IPaymentService {
@@ -178,9 +209,94 @@ export class ApiPaymentService implements IPaymentService {
   verifyPayment(data: IRazorpayVerifyPayload): Promise<{ verified: boolean; order: Order }> {
     return apiRequest('/payments/razorpay/verify', { method: 'POST', body: data });
   }
+  reconcilePayment(orderId: string): Promise<IRazorpayReconcileResponse> {
+    return apiRequest(`/payments/razorpay/${orderId}/status`);
+  }
+  async recordPaymentFailure(data: IRazorpayFailedPayload): Promise<Order> {
+    const res = await apiRequest<{ order: Order }>('/payments/razorpay/failed', {
+      method: 'POST',
+      body: data,
+    });
+    return res.order;
+  }
+}
+
+export class ApiShippingService implements IShippingService, IAdminShippingService {
+  getQuote(params: {
+    pinCode: string;
+    state?: string;
+    city?: string;
+    subtotalPaise?: Paise;
+  }): Promise<ShippingQuote> {
+    return apiRequest('/shipping/quote', { method: 'POST', body: params });
+  }
+  getConfig(): Promise<IAdminShippingConfig> {
+    return apiRequest('/admin/shipping/config');
+  }
+  updateTariff(
+    code: ShippingTariffCode,
+    data: {
+      label?: string;
+      description?: string;
+      first500gPaise: Paise;
+      additional500gPaise?: Paise;
+      isActive?: boolean;
+    },
+  ): Promise<ShippingTariff> {
+    return apiRequest(`/admin/shipping/tariffs/${code}`, { method: 'PATCH', body: data });
+  }
+  updateSettings(data: {
+    surchargePaise: Paise;
+    taxPercent: number;
+    estimatesConfig: IAdminShippingConfig['estimatesConfig'];
+  }) {
+    return apiRequest<Omit<IAdminShippingConfig, 'courierName' | 'tariffs'>>('/admin/shipping/settings', {
+      method: 'PATCH',
+      body: data,
+    });
+  }
+  getPinRules(filters?: {
+    search?: string;
+    tariffCode?: string;
+    page?: number;
+    perPage?: number;
+  }): Promise<PaginatedResponse<ShippingPinRule>> {
+    return apiRequest('/admin/shipping/pin-rules', { params: filters });
+  }
+  createPinRule(data: Omit<ShippingPinRule, 'id'>): Promise<ShippingPinRule> {
+    return apiRequest('/admin/shipping/pin-rules', { method: 'POST', body: data });
+  }
+  updatePinRule(id: string, data: Omit<ShippingPinRule, 'id'>): Promise<ShippingPinRule> {
+    return apiRequest(`/admin/shipping/pin-rules/${id}`, { method: 'PATCH', body: data });
+  }
+  deletePinRule(id: string): Promise<void> {
+    return apiRequest(`/admin/shipping/pin-rules/${id}`, { method: 'DELETE' });
+  }
+}
+
+export class ApiWhatsAppAdminService implements IWhatsAppAdminService {
+  getConfig(): Promise<WhatsAppAdminSettings> {
+    return apiRequest('/admin/whatsapp/config');
+  }
+  updateConfig(data: {
+    enabled?: boolean;
+    adminPhone?: string;
+    sendCustomerUpdates?: boolean;
+    templateLanguage?: string;
+    adminOrderTemplate?: string;
+    customerStatusTemplate?: string;
+  }): Promise<WhatsAppAdminSettings> {
+    return apiRequest('/admin/whatsapp/config', { method: 'PATCH', body: data });
+  }
+  getLogs(limit = 40): Promise<WhatsAppMessageLogItem[]> {
+    return apiRequest('/admin/whatsapp/logs', { params: { limit } });
+  }
 }
 
 export class ApiCouponService implements ICouponService, IAdminCouponService {
+  getActive(): Promise<Coupon[]> {
+    return apiRequest('/coupons/active');
+  }
   validate(code: string, subtotalPaise: Paise, items?: CartItem[]) {
     return apiRequest<{ valid: boolean; discount: Paise; message: string }>('/coupons/validate', {
       method: 'POST',
@@ -229,9 +345,16 @@ export class ApiReviewService implements IReviewService {
     return apiRequest('/reviews', { params: filters ? { ...filters } : undefined });
   }
 
+  getEligibility(productId?: string): Promise<ReviewEligibility> {
+    return apiRequest('/reviews/eligibility', {
+      params: productId ? { productId } : undefined,
+    });
+  }
+
   submit(data: ReviewSubmitData): Promise<Review> {
     const formData = new FormData();
     if (data.productId) formData.append('productId', data.productId);
+    if (data.orderId) formData.append('orderId', data.orderId);
     formData.append('displayName', data.displayName);
     formData.append('rating', String(data.rating));
     formData.append('title', data.title);
@@ -371,6 +494,26 @@ export class ApiAuthService implements IAuthService {
   updateProfile(data: Partial<Customer>): Promise<Customer> {
     return apiRequest('/auth/me', { method: 'PATCH', body: data });
   }
+  addAddress(address: Omit<Address, 'id'>): Promise<Customer> {
+    return apiRequest<{ data: Address; customer: Customer }>('/auth/addresses', {
+      method: 'POST',
+      body: address,
+    }).then((r) => r.customer);
+  }
+  updateAddress(id: string, address: Partial<Address>): Promise<Customer> {
+    return apiRequest<{ data: Address; customer: Customer }>(`/auth/addresses/${id}`, {
+      method: 'PATCH',
+      body: address,
+    }).then((r) => r.customer);
+  }
+  setDefaultAddress(id: string): Promise<Customer> {
+    return apiRequest<{ data: Address; customer: Customer }>(`/auth/addresses/${id}/default`, {
+      method: 'POST',
+    }).then((r) => r.customer);
+  }
+  removeAddress(id: string): Promise<Customer> {
+    return apiRequest(`/auth/addresses/${id}`, { method: 'DELETE' });
+  }
   changePassword(oldPassword: string, newPassword: string): Promise<void> {
     return apiRequest('/auth/password', { method: 'PATCH', body: { oldPassword, newPassword } });
   }
@@ -435,6 +578,12 @@ export class ApiMediaService implements IMediaService {
     fd.append('file', file);
     if (options?.folder) fd.append('folder', options.folder);
     if (options?.target) fd.append('target', options.target);
+    if (options?.placement) fd.append('placement', options.placement);
+    if (options?.targetWidth) fd.append('targetWidth', String(Math.round(options.targetWidth)));
+    if (options?.targetHeight) fd.append('targetHeight', String(Math.round(options.targetHeight)));
+    if (options?.onProgress) {
+      return apiUploadWithProgress<MediaUploadResult>('/admin/media', fd, options.onProgress);
+    }
     return apiRequest<MediaUploadResult>('/admin/media', { method: 'POST', body: fd });
   }
   async upload(file: File, options?: MediaUploadOptions): Promise<string> {
@@ -472,5 +621,61 @@ export class ApiCustomerService implements IAdminCustomerService {
   }
   getById(id: string): Promise<Customer | null> {
     return apiRequest(`/admin/customers/${id}`);
+  }
+}
+
+export class ApiCertificateService implements ICertificateService, IAdminCertificateService {
+  getPublished(): Promise<Certificate[]> {
+    return apiRequest('/certificates');
+  }
+  getAll(): Promise<Certificate[]> {
+    return apiRequest('/admin/certificates');
+  }
+  create(data: Omit<Certificate, 'id' | 'createdAt' | 'updatedAt'>): Promise<Certificate> {
+    return apiRequest('/admin/certificates', { method: 'POST', body: data });
+  }
+  update(id: string, data: Partial<Certificate>): Promise<Certificate> {
+    return apiRequest(`/admin/certificates/${id}`, { method: 'PATCH', body: data });
+  }
+  delete(id: string): Promise<void> {
+    return apiRequest(`/admin/certificates/${id}`, { method: 'DELETE' });
+  }
+  reorder(ids: string[]): Promise<void> {
+    return apiRequest('/admin/certificates/reorder', { method: 'POST', body: { ids } });
+  }
+}
+
+export class ApiBotanicalService implements IBotanicalService, IAdminBotanicalService {
+  getActive(): Promise<BotanicalIngredient[]> {
+    return apiRequest('/botanicals');
+  }
+  getAll(): Promise<BotanicalIngredient[]> {
+    return apiRequest('/admin/botanicals');
+  }
+  create(
+    data: Omit<BotanicalIngredient, 'id' | 'createdAt' | 'updatedAt'>,
+  ): Promise<BotanicalIngredient> {
+    return apiRequest('/admin/botanicals', { method: 'POST', body: data });
+  }
+  update(id: string, data: Partial<BotanicalIngredient>): Promise<BotanicalIngredient> {
+    return apiRequest(`/admin/botanicals/${id}`, { method: 'PATCH', body: data });
+  }
+  delete(id: string): Promise<void> {
+    return apiRequest(`/admin/botanicals/${id}`, { method: 'DELETE' });
+  }
+  reorder(ids: string[]): Promise<void> {
+    return apiRequest('/admin/botanicals/reorder', { method: 'POST', body: { ids } });
+  }
+}
+
+export class ApiDoctorProfileService implements IDoctorProfileService, IAdminDoctorProfileService {
+  getPublic(): Promise<DoctorProfile | null> {
+    return apiRequest('/doctor-profile');
+  }
+  getAdmin(): Promise<DoctorProfile> {
+    return apiRequest('/admin/doctor-profile');
+  }
+  update(data: Partial<DoctorProfile>): Promise<DoctorProfile> {
+    return apiRequest('/admin/doctor-profile', { method: 'PUT', body: data });
   }
 }

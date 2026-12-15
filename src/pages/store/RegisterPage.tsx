@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getAuthService } from '../../services';
@@ -7,7 +7,14 @@ import { useAuthStore } from '../../stores';
 
 export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { registerCustomer, isLoading } = useAuthStore();
+  const rawRedirect = searchParams.get('redirect');
+  const safeRedirect =
+    rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : null;
+  const from = safeRedirect ?? (location.state as { from?: string } | null)?.from ?? '/account';
+  const loginUrl = safeRedirect ? `/login?redirect=${encodeURIComponent(safeRedirect)}` : '/login';
   const [error, setError] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
@@ -63,7 +70,7 @@ export const RegisterPage: React.FC = () => {
     try {
       await registerCustomer({ name, email, phone, password, passwordConfirmation });
       toast.success('Account created! Welcome to Yoginee Healthcare.');
-      navigate('/account', { replace: true });
+      navigate(from, { replace: true });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to create your account. Please try again.',
@@ -76,7 +83,7 @@ export const RegisterPage: React.FC = () => {
       setError('Google Sign-In is not configured yet on the server. Please register with email.');
       return;
     }
-    window.location.assign('/auth/google/redirect?redirect=%2Faccount');
+    window.location.assign(`/auth/google/redirect?redirect=${encodeURIComponent(from)}`);
   };
 
   return (
@@ -92,104 +99,7 @@ export const RegisterPage: React.FC = () => {
         Create your <em>account.</em>
       </h1>
 
-      <form onSubmit={onSubmit} className="auth-form auth-form-compact" noValidate>
-        <div className="auth-form-grid">
-          <label>
-            Full name
-            <input
-              name="name"
-              type="text"
-              required
-              maxLength={120}
-              placeholder="Your full name"
-              autoComplete="name"
-            />
-          </label>
-          <label>
-            Mobile number
-            <input
-              name="phone"
-              type="tel"
-              required
-              maxLength={15}
-              placeholder="10-digit mobile number"
-              autoComplete="tel"
-            />
-          </label>
-          <label className="auth-field-full">
-            Email address
-            <input
-              name="email"
-              type="email"
-              required
-              placeholder="you@example.com"
-              autoComplete="email"
-            />
-          </label>
-          <label>
-            Password
-            <div className="relative">
-              <input
-                name="password"
-                type={showPass ? 'text' : 'password'}
-                required
-                minLength={8}
-                placeholder="At least 8 characters"
-                autoComplete="new-password"
-                className="pr-10"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPass((s) => !s)}
-                aria-label="Toggle password visibility"
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b6156]"
-              >
-                {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-          </label>
-          <label>
-            Confirm password
-            <div className="relative">
-              <input
-                name="password_confirmation"
-                type={showConfirmPass ? 'text' : 'password'}
-                required
-                minLength={8}
-                placeholder="Re-enter your password"
-                autoComplete="new-password"
-                className="pr-10"
-              />
-              <button
-                type="button"
-                onClick={() => setShowConfirmPass((s) => !s)}
-                aria-label="Toggle confirm password visibility"
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b6156]"
-              >
-                {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-          </label>
-        </div>
-
-        {error && (
-          <p role="alert" className="auth-error">
-            {error}
-          </p>
-        )}
-
-        <button className="primary-button" type="submit" disabled={isLoading}>
-          {isLoading ? 'Creating account…' : 'Create account'}
-        </button>
-
-        <div className="relative flex items-center py-2">
-          <div className="flex-grow border-t border-[var(--line)]" />
-          <span className="mx-3 text-[11px] uppercase tracking-[0.14em] text-[#7f7468]">
-            or
-          </span>
-          <div className="flex-grow border-t border-[var(--line)]" />
-        </div>
-
+      <div className="auth-form auth-form-compact">
         <button
           type="button"
           onClick={handleGoogleRedirect}
@@ -216,11 +126,113 @@ export const RegisterPage: React.FC = () => {
           </svg>
           <span>Continue with Google</span>
         </button>
-      </form>
+        <p className="text-[11px] text-center text-[#7f7468]">
+          Already registered? Google automatically signs you into your existing account.
+        </p>
+
+        <div className="relative flex items-center py-2" role="separator" aria-label="or">
+          <div className="flex-grow border-t border-[var(--line)]" />
+          <span className="mx-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7f7468]">
+            OR
+          </span>
+          <div className="flex-grow border-t border-[var(--line)]" />
+        </div>
+
+        <form onSubmit={onSubmit} className="space-y-4" noValidate>
+          <div className="auth-form-grid">
+            <label>
+              Full name
+              <input
+                name="name"
+                type="text"
+                required
+                maxLength={120}
+                placeholder="Your full name"
+                autoComplete="name"
+              />
+            </label>
+            <label>
+              Mobile number
+              <input
+                name="phone"
+                type="tel"
+                required
+                maxLength={15}
+                placeholder="10-digit mobile number"
+                autoComplete="tel"
+              />
+            </label>
+            <label className="auth-field-full">
+              Email address
+              <input
+                name="email"
+                type="email"
+                required
+                placeholder="you@example.com"
+                autoComplete="email"
+              />
+            </label>
+            <label>
+              Password
+              <div className="relative">
+                <input
+                  name="password"
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  placeholder="At least 8 characters"
+                  autoComplete="new-password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((s) => !s)}
+                  aria-label="Toggle password visibility"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b6156]"
+                >
+                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </label>
+            <label>
+              Confirm password
+              <div className="relative">
+                <input
+                  name="password_confirmation"
+                  type={showConfirmPass ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  placeholder="Re-enter your password"
+                  autoComplete="new-password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPass((s) => !s)}
+                  aria-label="Toggle confirm password visibility"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b6156]"
+                >
+                  {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </label>
+          </div>
+
+          {error && (
+            <p role="alert" className="auth-error">
+              {error}
+            </p>
+          )}
+
+          <button className="primary-button w-full" type="submit" disabled={isLoading}>
+            {isLoading ? 'Creating account…' : 'Create Account'}
+          </button>
+        </form>
+      </div>
 
       <p className="auth-switch">
         Already have an account?{' '}
-        <Link to="/login" className="text-link">
+        <Link to={loginUrl} className="text-link">
           Sign in
         </Link>
       </p>

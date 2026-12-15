@@ -5,7 +5,11 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Announcement;
 use App\Models\Banner;
+use App\Models\BotanicalIngredient;
 use App\Models\Category;
+use App\Models\Certificate;
+use App\Models\Coupon;
+use App\Models\DoctorProfile;
 use App\Models\Faq;
 use App\Models\HomepageSection;
 use App\Models\PolicyPage;
@@ -244,6 +248,59 @@ class StorefrontController extends Controller
 
         return response()->json([
             'data' => $settings?->brand_content ?? $defaultBrand,
+        ]);
+    }
+
+    public function certificates(): JsonResponse
+    {
+        $items = Certificate::published()
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'data' => $items->map(fn (Certificate $c) => $c->toApiArray())->values(),
+        ]);
+    }
+
+    public function botanicals(): JsonResponse
+    {
+        $items = BotanicalIngredient::active()
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'data' => $items->map(fn (BotanicalIngredient $b) => $b->toApiArray())->values(),
+        ]);
+    }
+
+    public function doctorProfile(): JsonResponse
+    {
+        $profile = DoctorProfile::first();
+        if (! $profile || ! $profile->is_visible) {
+            return response()->json(['data' => null]);
+        }
+
+        return response()->json(['data' => $profile->toApiArray()]);
+    }
+
+    public function activeCoupons(): JsonResponse
+    {
+        $now = now();
+        $coupons = Coupon::where('is_active', true)
+            ->where(function ($q) use ($now) {
+                $q->whereNull('start_date')->orWhere('start_date', '<=', $now);
+            })
+            ->where(function ($q) use ($now) {
+                $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $now);
+            })
+            ->whereColumn('used_count', '<', 'usage_limit')
+            ->orderByDesc('discount_value')
+            ->get();
+
+        return response()->json([
+            'data' => $coupons->map(fn (Coupon $c) => $c->toApiArray())->values(),
         ]);
     }
 

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { queryClient } from '../lib/queryClient';
 import { getAdminAuthService, getAuthService } from '../services';
-import type { AdminUser, Customer } from '../types';
+import type { Address, AdminUser, Customer } from '../types';
 import { useCartStore } from './cartStore';
 import { useWishlistStore } from './wishlistStore';
 
@@ -28,6 +28,10 @@ interface AuthState {
   logoutCustomer: () => Promise<void>;
   loadCustomerProfile: () => Promise<void>;
   updateCustomerProfile: (data: Partial<Customer>) => Promise<Customer>;
+  addAddress: (address: Omit<Address, 'id'>) => Promise<Customer>;
+  updateAddress: (id: string, address: Partial<Address>) => Promise<Customer>;
+  setDefaultAddress: (id: string) => Promise<Customer>;
+  removeAddress: (id: string) => Promise<Customer>;
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
 
   loginAdmin: (identifier: string, password: string) => Promise<AdminUser>;
@@ -122,6 +126,38 @@ export const useAuthStore = create<AuthState>((set) => ({
       set({ isLoading: false });
       throw err;
     }
+  },
+
+  addAddress: async (address) => {
+    const updated = await getAuthService().addAddress(address);
+    if (updated) {
+      set({ customer: updated });
+    }
+    return updated;
+  },
+
+  updateAddress: async (id, address) => {
+    const updated = await getAuthService().updateAddress(id, address);
+    if (updated) {
+      set({ customer: updated });
+    }
+    return updated;
+  },
+
+  setDefaultAddress: async (id) => {
+    const updated = await getAuthService().setDefaultAddress(id);
+    if (updated) {
+      set({ customer: updated });
+    }
+    return updated;
+  },
+
+  removeAddress: async (id) => {
+    const updated = await getAuthService().removeAddress(id);
+    if (updated) {
+      set({ customer: updated });
+    }
+    return updated;
   },
 
   changePassword: async (oldPassword, newPassword) => {

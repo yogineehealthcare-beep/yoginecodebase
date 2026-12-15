@@ -2,67 +2,45 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { ChevronDown, Heart, LogOut, Menu, Package, Search, ShoppingBag, User, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAnnouncements, useCategories, useSettings } from '../../hooks';
+import { useAnnouncements, useSettings } from '../../hooks';
 import { useAuthStore, useCartStore } from '../../stores';
 
 /**
- * Two-tier Storefront Top Header matching the user's reference bar:
- * Row 1: Shri Shailam emblem logo, wide search box, wishlist, bag + gold count pill, and amber Login/Sign Up CTA.
- * Row 2: Centered uppercase navigation bar with All Products dropdown and genuine Yoginee sections.
+ * Two-tier Storefront Top Header for Yoginee Healthcare.
  */
 export const Header: React.FC = () => {
   const navigate = useNavigate();
   const { data: announcements = [] } = useAnnouncements();
-  const { data: categories = [] } = useCategories();
   const { data: settings } = useSettings();
   const itemCount = useCartStore((s) => s.itemCount);
   const isLoading = useCartStore((s) => s.isLoading);
   const { customer, isAuthenticated, logoutCustomer } = useAuthStore();
   const [menuOpen, setMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [productsMenuOpen, setProductsMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [headerHidden, setHeaderHidden] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
-  const productsMenuRef = useRef<HTMLDivElement>(null);
-  const lastScrollYRef = useRef(0);
 
   const announcementText =
     announcements[0]?.text || 'Rooted in Ayurveda. Crafted for your everyday.';
   const showAnnouncement = settings?.announcementEnabled ?? true;
+  const navCfg = settings?.cmsConfig?.navigation;
+  const rawBrandText = navCfg?.brandText?.trim();
+  const brandText =
+    !rawBrandText || /^yoginee\s+haircare$/i.test(rawBrandText)
+      ? 'Yoginee Healthcare'
+      : rawBrandText;
+  const searchPlaceholder =
+    navCfg?.searchPlaceholder?.trim() || 'Type a product name, e.g. Bhringa Oil.';
+  const homeLabel = navCfg?.homeLabel?.trim() || 'HOME';
+  const allProductsLabel = navCfg?.allProductsLabel?.trim() || 'YOGINEE HAIR OIL';
+  const contactUsLabel = navCfg?.contactUsLabel?.trim() || 'CONTACT US';
 
   const closeMenu = () => setMenuOpen(false);
-
-  useEffect(() => {
-    lastScrollYRef.current = window.scrollY || 0;
-    const onScroll = () => {
-      const currentY = window.scrollY || 0;
-      const delta = currentY - lastScrollYRef.current;
-
-      if (currentY <= 40) {
-        setHeaderHidden(false);
-      } else if (delta > 6 && currentY > 110) {
-        setHeaderHidden(true);
-        setProductsMenuOpen(false);
-        setAccountMenuOpen(false);
-        setMenuOpen(false);
-      } else if (delta < -4) {
-        setHeaderHidden(false);
-      }
-
-      lastScrollYRef.current = currentY;
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
 
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
       if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
         setAccountMenuOpen(false);
-      }
-      if (productsMenuRef.current && !productsMenuRef.current.contains(event.target as Node)) {
-        setProductsMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -91,17 +69,17 @@ export const Header: React.FC = () => {
   return (
     <>
       {showAnnouncement && <div className="announcement">{announcementText}</div>}
-      <header className={`site-header mb-topbar-wrapper ${headerHidden ? 'mb-header-hidden' : ''}`}>
+      <header className="site-header mb-topbar-wrapper">
         {/* Top Utility Bar */}
         <div className="mb-topbar-main">
           <div className="mb-topbar-left">
-            <Link className="brand mb-brand-logo" to="/" onClick={closeMenu} aria-label="Yoginee Haircare Home">
+            <Link className="brand mb-brand-logo" to="/" onClick={closeMenu} aria-label="Yoginee Healthcare Home">
               <img
                 src="/assets/branding/shri-shailam-logo.png"
                 alt="Shri Shailam"
                 className="mb-logo-img"
               />
-              <span className="mb-brand-text">Yoginee Haircare</span>
+              <span className="mb-brand-text">{brandText}</span>
             </Link>
 
             <form className="mb-search-form mb-search-desktop" onSubmit={handleSearchSubmit} role="search">
@@ -110,7 +88,7 @@ export const Header: React.FC = () => {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Type a product name, e.g. Bhringa Oil."
+                placeholder={searchPlaceholder}
                 aria-label="Search products"
                 className="mb-search-input"
               />
@@ -207,51 +185,26 @@ export const Header: React.FC = () => {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Type a product name, e.g. Bhringa Oil."
+              placeholder={searchPlaceholder}
               aria-label="Search products"
               className="mb-search-input"
             />
           </form>
         </div>
 
-        {/* Secondary Centered Category Bar */}
+        {/* Secondary Centered Single-Product Navigation Bar */}
         <nav className="desktop-nav mb-subnav" aria-label="Primary navigation">
           <NavLink to="/" end>
-            HOME
+            {homeLabel}
           </NavLink>
-          <div className="relative" ref={productsMenuRef}>
-            <button
-              type="button"
-              className="mb-nav-dropdown-trigger"
-              aria-expanded={productsMenuOpen}
-              onClick={() => setProductsMenuOpen((o) => !o)}
-            >
-              <span>ALL PRODUCTS</span>
-              <ChevronDown size={14} />
-            </button>
-            {productsMenuOpen && (
-              <div className="mb-nav-dropdown" role="menu">
-                <Link to="/shop" onClick={() => setProductsMenuOpen(false)}>
-                  All Products
-                </Link>
-                {categories.map((cat) => (
-                  <Link
-                    key={cat.id}
-                    to={`/shop?category=${encodeURIComponent(cat.slug || cat.id)}`}
-                    onClick={() => setProductsMenuOpen(false)}
-                  >
-                    {cat.name}
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <NavLink to="/shop?category=hair">HAIR RITUALS</NavLink>
-          <NavLink to="/shop?category=wellness">WELLNESS</NavLink>
-          <Link to="/#brand-story">OUR STORY</Link>
-          <NavLink to="/info">AUTHENTICITY</NavLink>
-          <NavLink to="/contact">CONTACT US</NavLink>
+          <NavLink to="/shop">
+            {allProductsLabel}
+          </NavLink>
+          <a href="/#doctor-profile">DOCTOR</a>
+          <a href="/#potent-botanicals">INGREDIENTS</a>
+          <a href="/#dosage-how-to-use">DOSAGE</a>
+          <a href="/#reviews">REVIEWS</a>
+          <NavLink to="/contact">{contactUsLabel}</NavLink>
         </nav>
 
         {menuOpen && (
@@ -260,20 +213,20 @@ export const Header: React.FC = () => {
               Home
             </Link>
             <Link onClick={closeMenu} to="/shop">
-              All Products
+              Yoginee Bhringa Hair Oil
             </Link>
-            <Link onClick={closeMenu} to="/shop?category=hair">
-              Hair Rituals
-            </Link>
-            <Link onClick={closeMenu} to="/shop?category=wellness">
-              Wellness
-            </Link>
-            <Link onClick={closeMenu} to="/#brand-story">
-              Our Story
-            </Link>
-            <Link onClick={closeMenu} to="/info">
-              Authenticity
-            </Link>
+            <a onClick={closeMenu} href="/#doctor-profile">
+              Doctor Profile
+            </a>
+            <a onClick={closeMenu} href="/#potent-botanicals">
+              Ingredients
+            </a>
+            <a onClick={closeMenu} href="/#dosage-how-to-use">
+              Dosage &amp; Benefits
+            </a>
+            <a onClick={closeMenu} href="/#reviews">
+              Reviews
+            </a>
             <Link onClick={closeMenu} to="/contact">
               Contact Us
             </Link>
@@ -294,14 +247,9 @@ export const Header: React.FC = () => {
                 </button>
               </>
             ) : (
-              <>
-                <Link onClick={closeMenu} to="/login">
-                  Login / Sign Up
-                </Link>
-                <Link onClick={closeMenu} to="/signup">
-                  Create account
-                </Link>
-              </>
+              <Link onClick={closeMenu} to="/login">
+                Login / Sign Up
+              </Link>
             )}
           </nav>
         )}

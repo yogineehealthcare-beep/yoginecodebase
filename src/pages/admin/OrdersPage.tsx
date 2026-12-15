@@ -6,23 +6,29 @@ import {
 } from '../../components/ui';
 import { getAdminOrderService } from '../../services';
 import type { FulfillmentStatus, Order } from '../../types';
-import { formatDate, formatPrice, PAYMENT_STATUS_LABELS } from '../../utils';
+import { formatDate, formatPrice, getOrderPaymentLabel } from '../../utils';
 
 export const AdminOrdersPage: React.FC = () => {
   const navigate = useNavigate();
+  const [scope, setScope] = useState<'confirmed' | 'cancellations' | 'attempts'>('confirmed');
   const [statusTab, setStatusTab] = useState('all');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
   const { data: res, isLoading } = useQuery({
-    queryKey: ['admin', 'orders', { statusTab, search, page }],
-    queryFn: () =>
-      getAdminOrderService().getAll({
-        status: statusTab === 'all' ? undefined : (statusTab as FulfillmentStatus),
+    queryKey: ['admin', 'orders', { scope, statusTab, search, page }],
+    queryFn: () => {
+      const filters = {
+        status: scope === 'confirmed' && statusTab !== 'all' ? (statusTab as FulfillmentStatus) : undefined,
+        cancellationStatus: scope === 'cancellations' ? ('requested' as const) : undefined,
         search: search || undefined,
         page,
         perPage: 15,
-      }),
+      };
+      return scope === 'attempts'
+        ? getAdminOrderService().getAttempts(filters)
+        : getAdminOrderService().getAll(filters);
+    },
   });
 
   const columns: DataTableColumn<Order>[] = [
@@ -75,12 +81,14 @@ export const AdminOrdersPage: React.FC = () => {
             variant={
               o.paymentStatus === 'paid'
                 ? 'success'
-                : o.paymentStatus === 'refunded'
-                  ? 'info'
-                  : 'warning'
+                : o.paymentStatus === 'failed'
+                  ? 'error'
+                  : o.paymentStatus === 'refunded'
+                    ? 'info'
+                    : 'warning'
             }
           >
-            {PAYMENT_STATUS_LABELS[o.paymentStatus]}
+            {getOrderPaymentLabel(o)}
           </Badge>
         </div>
       ),
@@ -88,7 +96,18 @@ export const AdminOrdersPage: React.FC = () => {
     {
       key: 'status',
       header: 'Fulfillment',
-      render: (o) => <StatusBadge status={o.fulfillmentStatus} />,
+      render: (o) => (
+        <div className="space-y-1">
+          <StatusBadge status={o.fulfillmentStatus} />
+          {o.cancellationRequest?.status === 'requested' && (
+            <div>
+              <Badge size="sm" variant="warning">
+                Cancellation Requested
+              </Badge>
+            </div>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -112,24 +131,72 @@ export const AdminOrdersPage: React.FC = () => {
         />
       </div>
 
-      <Tabs
-        activeTab={statusTab}
-        onChange={(id) => {
-          setStatusTab(id);
-          setPage(1);
-        }}
-        tabs={[
-          { id: 'all', label: 'All' },
-          { id: 'placed', label: 'Placed' },
-          { id: 'confirmed', label: 'Confirmed' },
-          { id: 'packed', label: 'Packed' },
-          { id: 'shipped', label: 'Shipped' },
-          { id: 'out_for_delivery', label: 'Out for Delivery' },
-          { id: 'delivered', label: 'Delivered' },
-          { id: 'return_requested', label: 'Returns' },
-          { id: 'cancelled', label: 'Cancelled' },
-        ]}
-      />
+      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+        <button
+          type="button"
+          onClick={() => {
+            setScope('confirmed');
+            setPage(1);
+          }}
+          className={`px-4 py-2 rounded-lg text-sm font-medium cursor-pointer transition-colors ${
+            scope === 'confirmed'
+              ? 'bg-primary text-white'
+              : 'bg-white border border-border text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          Confirmed Orders (Paid Razorpay &amp; COD)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setScope('cancellations');
+            setPage(1);
+          }}
+          className={`px-4 py-2 rounded-lg text-sm font-medium cursor-pointer transition-colors ${
+            scope === 'cancellations'
+              ? 'bg-primary text-white'
+              : 'bg-white border border-border text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          Cancellation Requests
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setScope('attempts');
+            setPage(1);
+          }}
+          className={`px-4 py-2 rounded-lg text-sm font-medium cursor-pointer transition-colors ${
+            scope === 'attempts'
+              ? 'bg-primary text-white'
+              : 'bg-white border border-border text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          Payment Attempts (Pending / Failed Razorpay)
+        </button>
+      </div>
+
+      {scope === 'confirmed' && (
+        <Tabs
+          activeTab={statusTab}
+          onChange={(id) => {
+            setStatusTab(id);
+            setPage(1);
+          }}
+          tabs={[
+            { id: 'all', label: 'All' },
+            { id: 'placed', label: 'Placed' },
+            { id: 'accepted', label: 'Accepted' },
+            { id: 'packed', label: 'Packed' },
+            { id: 'dispatched', label: 'Dispatched' },
+            { id: 'reached_nearest_hub', label: 'Nearest Hub' },
+            { id: 'out_for_delivery', label: 'Out for Delivery' },
+            { id: 'delivered', label: 'Delivered' },
+            { id: 'declined', label: 'Declined' },
+            { id: 'cancelled', label: 'Cancelled' },
+          ]}
+        />
+      )}
 
       <DataTable
         columns={columns}

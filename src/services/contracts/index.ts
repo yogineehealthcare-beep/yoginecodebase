@@ -9,6 +9,9 @@ import type {
   FAQ, PolicyPage, BrandContent, DashboardStats, RevenueDataPoint, TopProduct,
   AdminActivity, PaginatedResponse, Address, FulfillmentStatus,
   PaymentStatus, RefundStatus, Paise, Review, ReviewStatus, ReviewsResponse,
+  Certificate, BotanicalIngredient, DoctorProfile, ReviewEligibility,
+  ShippingTariffCode, ShippingTariff, ShippingPinRule, ShippingQuote,
+  WhatsAppAdminSettings, WhatsAppMessageLogItem,
 } from '../../types';
 
 // ── Filters & Params ────────────────────────
@@ -28,6 +31,7 @@ export interface ProductFilters {
 export interface OrderFilters {
   status?: FulfillmentStatus;
   paymentStatus?: PaymentStatus;
+  cancellationStatus?: 'requested' | 'approved' | 'rejected' | 'any';
   search?: string;
   dateFrom?: string;
   dateTo?: string;
@@ -48,6 +52,10 @@ export interface IAuthService {
   logout(): Promise<void>;
   getProfile(): Promise<Customer | null>;
   updateProfile(data: Partial<Customer>): Promise<Customer>;
+  addAddress(address: Omit<Address, 'id'>): Promise<Customer>;
+  updateAddress(id: string, address: Partial<Address>): Promise<Customer>;
+  setDefaultAddress(id: string): Promise<Customer>;
+  removeAddress(id: string): Promise<Customer>;
   changePassword(oldPassword: string, newPassword: string): Promise<void>;
   getGoogleStatus(): Promise<{ configured: boolean }>;
   getPendingGoogleLink(): Promise<{ pending: boolean; email?: string }>;
@@ -125,15 +133,52 @@ export interface CheckoutValidationResult {
   priceChanged: boolean;
 }
 
+export interface CheckoutPreviewResult {
+  valid: boolean;
+  errors: string[];
+  items: {
+    productId: string;
+    variantId?: string | null;
+    productName: string;
+    variantName?: string | null;
+    quantity: number;
+    pricePaise: Paise;
+    mrpPaise: Paise;
+    stock: number;
+    weightGrams?: number | null;
+    image: string;
+  }[];
+  subtotalPaise: Paise;
+  mrpTotalPaise: Paise;
+  couponCode?: string | null;
+  couponDiscountPaise: Paise;
+  couponMessage?: string | null;
+  shippingQuote: ShippingQuote | null;
+  shippingPaise: Paise;
+  codChargePaise: Paise;
+  totalPaise: Paise;
+}
+
 export interface IOrderService {
   getMyOrders(): Promise<Order[]>;
   getOrderById(id: string): Promise<Order | null>;
   validateCheckout(couponCode?: string): Promise<CheckoutValidationResult>;
+  previewCheckout(data: {
+    items: { productId: string; variantId?: string | null; quantity: number }[];
+    pinCode?: string;
+    state?: string;
+    city?: string;
+    couponCode?: string;
+    paymentMethod?: 'razorpay' | 'cod';
+  }): Promise<CheckoutPreviewResult>;
   createOrder(data: {
     items: CartItem[];
     shippingAddress: Address;
     paymentMethod: 'razorpay' | 'cod';
     couponCode?: string;
+    checkoutSource?: 'cart' | 'buy_now';
+    whatsappOptIn?: boolean;
+    whatsappPhone?: string;
   }): Promise<Order>;
   requestCancellation(orderId: string, reason: string): Promise<Order>;
   requestReturn(orderId: string, reason: string): Promise<Order>;
@@ -141,14 +186,18 @@ export interface IOrderService {
 
 export interface IAdminOrderService {
   getAll(filters?: OrderFilters): Promise<PaginatedResponse<Order>>;
+  getAttempts(filters?: OrderFilters): Promise<PaginatedResponse<Order>>;
   getById(id: string): Promise<Order | null>;
   updateStatus(id: string, status: FulfillmentStatus, note?: string): Promise<Order>;
   updatePaymentStatus(id: string, status: PaymentStatus): Promise<Order>;
   updateRefundStatus(id: string, status: RefundStatus, note?: string): Promise<Order>;
+  approveCancellationRequest(id: string, adminResponse?: string): Promise<Order>;
+  rejectCancellationRequest(id: string, adminResponse?: string): Promise<Order>;
 }
 
 // ── Coupon Service ──────────────────────────
 export interface ICouponService {
+  getActive(): Promise<Coupon[]>;
   validate(
     code: string,
     subtotalPaise: Paise,
@@ -190,6 +239,7 @@ export interface ReviewFilters {
 
 export interface ReviewSubmitData {
   productId?: string;
+  orderId?: string;
   displayName: string;
   rating: number;
   title: string;
@@ -199,6 +249,7 @@ export interface ReviewSubmitData {
 
 export interface IReviewService {
   getAll(filters?: ReviewFilters): Promise<ReviewsResponse>;
+  getEligibility(productId?: string): Promise<ReviewEligibility>;
   submit(data: ReviewSubmitData): Promise<Review>;
   getMyReviews(): Promise<Review[]>;
 }
@@ -255,7 +306,14 @@ export interface IRazorpayCreateOrderResponse {
   amountPaise: Paise;
   currency: 'INR';
   keyId: string;
+  mode?: 'test' | 'live';
   orderNumber: string;
+  paymentWindowExpiresAt?: string;
+  prefill?: {
+    name?: string;
+    email?: string;
+    contact?: string;
+  };
 }
 
 export interface IRazorpayVerifyPayload {
@@ -265,9 +323,90 @@ export interface IRazorpayVerifyPayload {
   razorpay_signature: string;
 }
 
+export interface IRazorpayFailedPayload {
+  orderId: string;
+  razorpay_order_id?: string;
+  razorpay_payment_id?: string;
+  reason?: string;
+  code?: string;
+  source?: string;
+}
+
+export interface IRazorpayReconcileResponse {
+  status: 'captured' | 'failed' | 'pending';
+  reconciled?: boolean;
+  order: Order;
+}
+
 export interface IPaymentService {
   createRazorpayOrder(orderId: string): Promise<IRazorpayCreateOrderResponse>;
   verifyPayment(data: IRazorpayVerifyPayload): Promise<{ verified: boolean; order: Order }>;
+  reconcilePayment(orderId: string): Promise<IRazorpayReconcileResponse>;
+  recordPaymentFailure(data: IRazorpayFailedPayload): Promise<Order>;
+}
+
+// ── DTDC Shipping Service ──────────────────
+export interface IAdminShippingConfig {
+  courierName: string;
+  tariffs: ShippingTariff[];
+  surchargePaise: Paise;
+  taxPercent: number;
+  estimatesConfig: {
+    kolhapur_sangli_satara: string;
+    rest_of_maharashtra: string;
+    outside_maharashtra: string;
+  };
+}
+
+export interface IShippingService {
+  getQuote(params: {
+    pinCode: string;
+    state?: string;
+    city?: string;
+    subtotalPaise?: Paise;
+  }): Promise<ShippingQuote>;
+}
+
+export interface IAdminShippingService extends IShippingService {
+  getConfig(): Promise<IAdminShippingConfig>;
+  updateTariff(
+    code: ShippingTariffCode,
+    data: {
+      label?: string;
+      description?: string;
+      first500gPaise: Paise;
+      additional500gPaise?: Paise;
+      isActive?: boolean;
+    },
+  ): Promise<ShippingTariff>;
+  updateSettings(data: {
+    surchargePaise: Paise;
+    taxPercent: number;
+    estimatesConfig: IAdminShippingConfig['estimatesConfig'];
+  }): Promise<Omit<IAdminShippingConfig, 'courierName' | 'tariffs'>>;
+  getPinRules(filters?: {
+    search?: string;
+    tariffCode?: string;
+    page?: number;
+    perPage?: number;
+  }): Promise<PaginatedResponse<ShippingPinRule>>;
+  createPinRule(data: Omit<ShippingPinRule, 'id'>): Promise<ShippingPinRule>;
+  updatePinRule(id: string, data: Omit<ShippingPinRule, 'id'>): Promise<ShippingPinRule>;
+  deletePinRule(id: string): Promise<void>;
+}
+
+// ── WhatsApp Admin Service ─────────────────
+export interface IWhatsAppAdminService {
+  getConfig(): Promise<WhatsAppAdminSettings>;
+  updateConfig(data: {
+    enabled?: boolean;
+    adminPhone?: string;
+    sendCustomerUpdates?: boolean;
+    templateLanguage?: string;
+    adminOrderTemplate?: string;
+    customerStatusTemplate?: string;
+  }): Promise<WhatsAppAdminSettings>;
+  getLogs(limit?: number): Promise<WhatsAppMessageLogItem[]>;
 }
 
 // ── Customer Service (Admin) ────────────────
@@ -284,10 +423,60 @@ export interface IDashboardService {
   getRecentActivity(limit?: number): Promise<AdminActivity[]>;
 }
 
+// ── Certificates Service ────────────────────
+export interface ICertificateService {
+  getPublished(): Promise<Certificate[]>;
+}
+
+export interface IAdminCertificateService {
+  getAll(): Promise<Certificate[]>;
+  create(data: Omit<Certificate, 'id' | 'createdAt' | 'updatedAt'>): Promise<Certificate>;
+  update(id: string, data: Partial<Certificate>): Promise<Certificate>;
+  delete(id: string): Promise<void>;
+  reorder(ids: string[]): Promise<void>;
+}
+
+// ── Botanicals Service ──────────────────────
+export interface IBotanicalService {
+  getActive(): Promise<BotanicalIngredient[]>;
+}
+
+export interface IAdminBotanicalService {
+  getAll(): Promise<BotanicalIngredient[]>;
+  create(
+    data: Omit<BotanicalIngredient, 'id' | 'createdAt' | 'updatedAt'>,
+  ): Promise<BotanicalIngredient>;
+  update(id: string, data: Partial<BotanicalIngredient>): Promise<BotanicalIngredient>;
+  delete(id: string): Promise<void>;
+  reorder(ids: string[]): Promise<void>;
+}
+
+// ── Doctor Profile Service ──────────────────
+export interface IDoctorProfileService {
+  getPublic(): Promise<DoctorProfile | null>;
+}
+
+export interface IAdminDoctorProfileService {
+  getAdmin(): Promise<DoctorProfile>;
+  update(data: Partial<DoctorProfile>): Promise<DoctorProfile>;
+}
+
 // ── Media Service ───────────────────────────
 export interface MediaUploadOptions {
-  folder?: 'banners' | 'products' | 'categories' | 'brand' | 'uploads';
+  folder?:
+    | 'banners'
+    | 'products'
+    | 'categories'
+    | 'brand'
+    | 'certificates'
+    | 'doctor'
+    | 'botanicals'
+    | 'uploads';
   target?: 'desktop' | 'mobile' | 'poster';
+  placement?: 'banner_1' | 'banner_2';
+  targetWidth?: number;
+  targetHeight?: number;
+  onProgress?: (percent: number) => void;
 }
 
 export interface MediaUploadResult {

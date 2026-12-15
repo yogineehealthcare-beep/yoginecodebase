@@ -11,6 +11,7 @@ class Review extends Model
     protected $fillable = [
         'customer_id',
         'product_id',
+        'order_id',
         'display_name',
         'rating',
         'title',
@@ -18,6 +19,7 @@ class Review extends Model
         'status',
         'is_featured',
         'is_pinned',
+        'is_verified_purchase',
         'sort_order',
         'moderator_id',
         'moderated_at',
@@ -30,6 +32,7 @@ class Review extends Model
             'rating' => 'integer',
             'is_featured' => 'boolean',
             'is_pinned' => 'boolean',
+            'is_verified_purchase' => 'boolean',
             'sort_order' => 'integer',
             'moderated_at' => 'datetime',
         ];
@@ -45,6 +48,11 @@ class Review extends Model
         return $this->belongsTo(Product::class);
     }
 
+    public function order(): BelongsTo
+    {
+        return $this->belongsTo(Order::class);
+    }
+
     public function moderator(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'moderator_id');
@@ -58,11 +66,13 @@ class Review extends Model
     public function toApiArray(bool $includeAdminFields = false): array
     {
         $this->loadMissing(['media', 'customer']);
+        $verifiedPurchase = (bool) ($this->is_verified_purchase && $this->order_id !== null);
 
         $data = [
             'id' => (string) $this->id,
             'productId' => $this->product_id ? (string) $this->product_id : null,
             'customerId' => $this->customer_id ? (string) $this->customer_id : null,
+            'orderId' => $this->order_id ? (string) $this->order_id : null,
             'displayName' => $this->display_name,
             'rating' => (int) $this->rating,
             'title' => $this->title,
@@ -70,7 +80,8 @@ class Review extends Model
             'status' => $this->status,
             'isFeatured' => (bool) $this->is_featured,
             'isPinned' => (bool) $this->is_pinned,
-            'isVerifiedBuyer' => $this->customer_id !== null,
+            'isVerifiedBuyer' => $verifiedPurchase,
+            'isVerifiedPurchase' => $verifiedPurchase,
             'sortOrder' => (int) $this->sort_order,
             'media' => $this->media->map(fn (ReviewMedia $m) => $m->toApiArray())->values()->all(),
             'createdAt' => $this->created_at?->toIso8601String() ?? now()->toIso8601String(),

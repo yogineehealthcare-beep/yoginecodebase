@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\CustomerSocialAccount;
 use App\Services\CartCalculator;
+use Database\Seeders\OwnerAddressBookSeeder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -129,6 +130,7 @@ class GoogleAuthController extends Controller
             Auth::guard('web')->login($customer);
             $request->session()->regenerate();
             CartCalculator::mergeGuestCartIntoCustomer($oldSessionId, $customer);
+            OwnerAddressBookSeeder::seedForOwnerIfEligible($customer);
 
             return redirect($intended);
         }
@@ -166,19 +168,50 @@ class GoogleAuthController extends Controller
             return redirect('/account?linked=1');
         }
 
-        // 3. Collision with existing email/password account: require explicit password verification — NEVER silently link
-        $existingByEmail = Customer::where('email', $email)->first();
+        // 3. Unified sign-in / sign-up by verified Google email: match & sign into existing customer without duplicates
+        $existingByEmail = Customer::whereRaw('LOWER(email) = ?', [$email])->first();
         if ($existingByEmail) {
-            $request->session()->put('pending_google_link', [
-                'customer_id' => $existingByEmail->id,
-                'google_sub' => $googleSub,
-                'email' => $email,
-                'avatar_url' => $avatar,
-                'intended' => $intended,
-                'expires_at' => now()->addMinutes(10)->timestamp,
-            ]);
+            if ($existingByEmail->status !== 'active') {
+                return redirect('/login?oauth_error=account_suspended');
+            }
 
-            return redirect('/login?link_google=1');
+            $request->session()->forget('pending_google_link');
+
+            DB::transaction(function () use ($existingByEmail, $googleSub, $email, $avatar): void {
+                if (! $existingByEmail->google_id) {
+                    $existingByEmail->google_id = $googleSub;
+                }
+                if (! $existingByEmail->email_verified_at) {
+                    $existingByEmail->email_verified_at = now();
+                }
+                if ($avatar && ! $existingByEmail->avatar_url) {
+                    $existingByEmail->avatar_url = $avatar;
+                }
+                $existingByEmail->save();
+
+                $alreadyLinked = CustomerSocialAccount::where('provider', 'google')
+                    ->where('provider_user_id', $googleSub)
+                    ->exists();
+
+                if (! $alreadyLinked) {
+                    $social = new CustomerSocialAccount([
+                        'provider' => 'google',
+                        'provider_email' => $email,
+                        'email_verified' => true,
+                        'avatar_url' => $avatar,
+                    ]);
+                    $social->customer_id = $existingByEmail->id;
+                    $social->provider_user_id = $googleSub;
+                    $social->save();
+                }
+            });
+
+            Auth::guard('web')->login($existingByEmail);
+            $request->session()->regenerate();
+            CartCalculator::mergeGuestCartIntoCustomer($oldSessionId, $existingByEmail);
+            OwnerAddressBookSeeder::seedForOwnerIfEligible($existingByEmail);
+
+            return redirect($intended);
         }
 
         // 4. First-time Google customer registration (CUSTOMER account only, never admin)
@@ -211,6 +244,7 @@ class GoogleAuthController extends Controller
         Auth::guard('web')->login($newCustomer);
         $request->session()->regenerate();
         CartCalculator::mergeGuestCartIntoCustomer($oldSessionId, $newCustomer);
+        OwnerAddressBookSeeder::seedForOwnerIfEligible($newCustomer);
 
         $target = empty($newCustomer->phone)
             ? '/account?complete_profile=1&next='.urlencode($intended)

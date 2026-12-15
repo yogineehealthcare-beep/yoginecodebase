@@ -14,6 +14,7 @@ use App\Models\Product;
 use App\Models\Review;
 use App\Models\ReviewMedia;
 use App\Models\SiteSetting;
+use App\Services\ShippingService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
 
@@ -21,6 +22,8 @@ class CatalogSeeder extends Seeder
 {
     public function run(): void
     {
+        ShippingService::ensureDefaultsSeeded();
+
         if (Category::count() > 0) {
             $this->seedBannersAndReviews();
             return;
@@ -119,7 +122,7 @@ class CatalogSeeder extends Seeder
 
         PolicyPage::insert([
             ['slug' => 'privacy-policy', 'title' => 'Privacy Policy', 'content' => 'Yoginee Healthcare collects only the customer information required to maintain your account and fulfil orders.', 'created_at' => now(), 'updated_at' => now()],
-            ['slug' => 'shipping-policy', 'title' => 'Shipping Policy', 'content' => 'Orders are dispatched from Nippani within 24–48 business hours. Free shipping applies on orders above ₹499.', 'created_at' => now(), 'updated_at' => now()],
+            ['slug' => 'shipping-policy', 'title' => 'Shipping Policy', 'content' => 'Orders are dispatched from Nippani within 24–48 business hours. Applicable DTDC shipping charges are calculated at checkout by delivery PIN code.', 'created_at' => now(), 'updated_at' => now()],
             ['slug' => 'refund-policy', 'title' => 'Cancellation & Refund Policy', 'content' => 'Orders may be cancelled prior to dispatch from your customer account.', 'created_at' => now(), 'updated_at' => now()],
             ['slug' => 'terms-and-conditions', 'title' => 'Terms & Conditions', 'content' => 'All Ayurvedic formulations are intended for routine personal care.', 'created_at' => now(), 'updated_at' => now()],
         ]);
@@ -138,6 +141,7 @@ class CatalogSeeder extends Seeder
         ]);
 
         $this->seedBannersAndReviews();
+        $this->call(ProductCertificateSeeder::class);
     }
 
     public function seedBannersAndReviews(): void

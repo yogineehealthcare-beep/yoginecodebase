@@ -1,5 +1,5 @@
 import type { PaginatedResponse, Product } from '../../types';
-import { calcDiscountPercent, delay, generateId, slugify } from '../../utils';
+import { calcDiscountPercent, delay, generateId, slugify, syncProductMediaPayload } from '../../utils';
 import type { IAdminProductService, ProductFilters } from '../contracts';
 import { logAdminActivity } from './mockActivityLog';
 import { seedProducts } from './seedData';
@@ -153,8 +153,14 @@ export class MockProductService implements IAdminProductService {
     const baseSlug = slugify(data.slug || data.name);
     const uniqueSlug = all.some((p) => p.slug === baseSlug) ? `${baseSlug}-${Date.now().toString().slice(-4)}` : baseSlug;
 
+    const syncedMedia =
+      data.mediaItems && data.mediaItems.length > 0
+        ? syncProductMediaPayload(data.mediaItems)
+        : undefined;
+
     const product: Product = {
       ...data,
+      ...(syncedMedia ?? {}),
       id: `prod-${generateId().slice(0, 8)}`,
       slug: uniqueSlug,
       createdAt: now,
@@ -170,9 +176,14 @@ export class MockProductService implements IAdminProductService {
     const all = loadProducts();
     const idx = all.findIndex((p) => p.id === id);
     if (idx === -1) throw new Error('Product not found');
+    const syncedMedia =
+      data.mediaItems && data.mediaItems.length > 0
+        ? syncProductMediaPayload(data.mediaItems)
+        : undefined;
     const updated: Product = {
       ...all[idx],
       ...data,
+      ...(syncedMedia ?? {}),
       updatedAt: new Date().toISOString(),
     };
     all[idx] = updated;

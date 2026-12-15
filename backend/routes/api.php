@@ -6,8 +6,11 @@ use App\Http\Controllers\Api\V1\Auth\AdminAuthController;
 use App\Http\Controllers\Api\V1\Auth\CustomerAuthController;
 use App\Http\Controllers\Api\V1\CartController;
 use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\RazorpayWebhookController;
 use App\Http\Controllers\Api\V1\ReviewController;
+use App\Http\Controllers\Api\V1\ShippingController;
 use App\Http\Controllers\Api\V1\StorefrontController;
+use App\Http\Controllers\Api\V1\WhatsAppWebhookController;
 use App\Http\Controllers\Api\V1\WishlistController;
 use App\Http\Controllers\Web\AdminGoogleAuthController;
 use App\Http\Controllers\Web\GoogleAuthController;
@@ -21,13 +24,21 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/categories', [StorefrontController::class, 'categories']);
     Route::get('/categories/{slug}', [StorefrontController::class, 'categoryBySlug']);
     Route::get('/banners', [StorefrontController::class, 'banners']);
+    Route::get('/certificates', [StorefrontController::class, 'certificates']);
+    Route::get('/botanicals', [StorefrontController::class, 'botanicals']);
+    Route::get('/doctor-profile', [StorefrontController::class, 'doctorProfile']);
     Route::get('/content/homepage', [StorefrontController::class, 'homepageContent']);
     Route::get('/content/policies', [StorefrontController::class, 'policies']);
     Route::get('/content/policies/{slug}', [StorefrontController::class, 'policy']);
     Route::get('/content/brand', [StorefrontController::class, 'brandContent']);
     Route::get('/settings/public', [StorefrontController::class, 'publicSettings']);
     Route::get('/reviews', [ReviewController::class, 'index']);
-    Route::post('/reviews', [ReviewController::class, 'store'])->middleware('throttle:auth-register');
+    Route::get('/reviews/eligibility', [ReviewController::class, 'eligibility']);
+    Route::post('/shipping/quote', [ShippingController::class, 'quote']);
+    Route::post('/checkout/preview', [OrderController::class, 'previewCheckout']);
+    Route::post('/webhooks/razorpay', [RazorpayWebhookController::class, 'handle']);
+    Route::get('/webhooks/whatsapp', [WhatsAppWebhookController::class, 'verify']);
+    Route::post('/webhooks/whatsapp', [WhatsAppWebhookController::class, 'handle']);
 
     // Session & Cart (works cleanly for guest session and authenticated customers)
     Route::get('/cart', [CartController::class, 'show']);
@@ -38,6 +49,7 @@ Route::prefix('v1')->group(function (): void {
     Route::delete('/cart/coupon', [CartController::class, 'removeCoupon']);
     Route::delete('/cart', [CartController::class, 'clear']);
     Route::post('/cart/revalidate', [CartController::class, 'revalidate']);
+    Route::get('/coupons/active', [StorefrontController::class, 'activeCoupons']);
     Route::post('/coupons/validate', [CartController::class, 'validateCoupon']);
     Route::post('/checkout/validate', [CartController::class, 'validateCheckout']);
 
@@ -56,8 +68,11 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/auth/me', [CustomerAuthController::class, 'me']);
         Route::patch('/auth/me', [CustomerAuthController::class, 'updateProfile']);
         Route::post('/auth/addresses', [CustomerAuthController::class, 'storeAddress']);
-        Route::delete('/auth/addresses/{id}', [CustomerAuthController::class, 'destroyAddress']);
+        Route::patch('/auth/addresses/{id}', [CustomerAuthController::class, 'updateAddress'])->whereNumber('id');
+        Route::post('/auth/addresses/{id}/default', [CustomerAuthController::class, 'setDefaultAddress'])->whereNumber('id');
+        Route::delete('/auth/addresses/{id}', [CustomerAuthController::class, 'destroyAddress'])->whereNumber('id');
         Route::patch('/auth/password', [CustomerAuthController::class, 'changePassword']);
+        Route::post('/reviews', [ReviewController::class, 'store'])->middleware('throttle:auth-register');
 
         Route::get('/wishlist', [WishlistController::class, 'index']);
         Route::post('/wishlist', [WishlistController::class, 'store']);
@@ -71,6 +86,8 @@ Route::prefix('v1')->group(function (): void {
 
         Route::post('/payments/razorpay/create-order', [OrderController::class, 'createRazorpayOrder']);
         Route::post('/payments/razorpay/verify', [OrderController::class, 'verifyRazorpayPayment']);
+        Route::get('/payments/razorpay/{orderId}/status', [OrderController::class, 'reconcileRazorpayStatus'])->whereNumber('orderId');
+        Route::post('/payments/razorpay/failed', [OrderController::class, 'recordRazorpayFailure']);
         Route::get('/reviews/me', [ReviewController::class, 'myReviews']);
     });
 
@@ -103,10 +120,13 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/categories/reorder', [AdminController::class, 'categoryReorder']);
 
         Route::get('/orders', [AdminController::class, 'orders']);
+        Route::get('/payment-attempts', [AdminController::class, 'paymentAttempts']);
         Route::get('/orders/{id}', [AdminController::class, 'orderShow']);
         Route::patch('/orders/{id}/status', [AdminController::class, 'orderUpdateStatus']);
         Route::patch('/orders/{id}/payment-status', [AdminController::class, 'orderUpdatePaymentStatus']);
         Route::patch('/orders/{id}/refund-status', [AdminController::class, 'orderUpdateRefundStatus']);
+        Route::post('/orders/{id}/cancellation-request/approve', [AdminController::class, 'approveCancellationRequest']);
+        Route::post('/orders/{id}/cancellation-request/reject', [AdminController::class, 'rejectCancellationRequest']);
 
         Route::get('/coupons', [AdminController::class, 'coupons']);
         Route::post('/coupons', [AdminController::class, 'couponStore']);
@@ -118,6 +138,21 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/banners/reorder', [AdminController::class, 'bannerReorder']);
         Route::match(['patch', 'post'], '/banners/{id}', [AdminController::class, 'bannerUpdate'])->whereNumber('id');
         Route::delete('/banners/{id}', [AdminController::class, 'bannerDestroy'])->whereNumber('id');
+
+        Route::get('/certificates', [AdminController::class, 'certificates']);
+        Route::post('/certificates', [AdminController::class, 'certificateStore']);
+        Route::post('/certificates/reorder', [AdminController::class, 'certificateReorder']);
+        Route::match(['patch', 'post'], '/certificates/{id}', [AdminController::class, 'certificateUpdate'])->whereNumber('id');
+        Route::delete('/certificates/{id}', [AdminController::class, 'certificateDestroy'])->whereNumber('id');
+
+        Route::get('/botanicals', [AdminController::class, 'botanicals']);
+        Route::post('/botanicals', [AdminController::class, 'botanicalStore']);
+        Route::post('/botanicals/reorder', [AdminController::class, 'botanicalReorder']);
+        Route::match(['put', 'patch'], '/botanicals/{id}', [AdminController::class, 'botanicalUpdate'])->whereNumber('id');
+        Route::delete('/botanicals/{id}', [AdminController::class, 'botanicalDestroy'])->whereNumber('id');
+
+        Route::get('/doctor-profile', [AdminController::class, 'doctorProfile']);
+        Route::match(['put', 'patch', 'post'], '/doctor-profile', [AdminController::class, 'doctorProfileUpdate']);
 
         Route::get('/content/announcements', [AdminController::class, 'announcements']);
         Route::post('/content/announcements', [AdminController::class, 'announcementStore']);
@@ -143,6 +178,16 @@ Route::prefix('v1')->group(function (): void {
         Route::delete('/reviews/{id}', [AdminReviewController::class, 'destroy']);
 
         Route::patch('/settings', [AdminController::class, 'settingsUpdate']);
+        Route::get('/shipping/config', [ShippingController::class, 'adminConfig']);
+        Route::patch('/shipping/tariffs/{code}', [ShippingController::class, 'updateTariff']);
+        Route::patch('/shipping/settings', [ShippingController::class, 'updateSettings']);
+        Route::get('/shipping/pin-rules', [ShippingController::class, 'pinRules']);
+        Route::post('/shipping/pin-rules', [ShippingController::class, 'storePinRule']);
+        Route::patch('/shipping/pin-rules/{id}', [ShippingController::class, 'updatePinRule'])->whereNumber('id');
+        Route::delete('/shipping/pin-rules/{id}', [ShippingController::class, 'destroyPinRule'])->whereNumber('id');
+        Route::get('/whatsapp/config', [AdminController::class, 'whatsappConfig']);
+        Route::patch('/whatsapp/config', [AdminController::class, 'whatsappConfigUpdate']);
+        Route::get('/whatsapp/logs', [AdminController::class, 'whatsappLogs']);
         Route::post('/media', [AdminController::class, 'mediaUpload']);
         Route::delete('/media', [AdminController::class, 'mediaDelete']);
     });

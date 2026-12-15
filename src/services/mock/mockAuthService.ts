@@ -1,5 +1,5 @@
 import { env } from '../../config';
-import type { AdminUser, Customer } from '../../types';
+import type { Address, AdminUser, Customer } from '../../types';
 import { delay, generateId } from '../../utils';
 import type { IAdminAuthService, IAuthService } from '../contracts';
 import { seedCustomers } from './seedData';
@@ -96,6 +96,51 @@ export class MockAuthService implements IAuthService {
       setStored(CUSTOMERS_LIST_KEY, customers);
     }
     return updated;
+  }
+
+  async addAddress(address: Omit<Address, 'id'>): Promise<Customer> {
+    const current = getStored<Customer | null>(CUSTOMER_KEY, null);
+    if (!current) throw new Error('Not logged in.');
+    const shouldDefault = Boolean(address.isDefault ?? current.addresses.length === 0);
+    const existing = current.addresses.map((a) => (shouldDefault ? { ...a, isDefault: false } : a));
+    const created: Address = {
+      ...address,
+      id: `addr-${generateId().slice(0, 6)}`,
+      label: address.label?.trim() || (address.addressType ? address.addressType[0].toUpperCase() + address.addressType.slice(1) : 'Home'),
+      addressType: address.addressType ?? 'home',
+      isDefault: shouldDefault,
+    };
+    return this.updateProfile({ addresses: [...existing, created] });
+  }
+
+  async updateAddress(id: string, patch: Partial<Address>): Promise<Customer> {
+    const current = getStored<Customer | null>(CUSTOMER_KEY, null);
+    if (!current) throw new Error('Not logged in.');
+    const next = current.addresses.map((a) => {
+      if (a.id === id) {
+        return { ...a, ...patch };
+      }
+      return patch.isDefault ? { ...a, isDefault: false } : a;
+    });
+    return this.updateProfile({ addresses: next });
+  }
+
+  async setDefaultAddress(id: string): Promise<Customer> {
+    const current = getStored<Customer | null>(CUSTOMER_KEY, null);
+    if (!current) throw new Error('Not logged in.');
+    const next = current.addresses.map((a) => ({ ...a, isDefault: a.id === id }));
+    return this.updateProfile({ addresses: next });
+  }
+
+  async removeAddress(id: string): Promise<Customer> {
+    const current = getStored<Customer | null>(CUSTOMER_KEY, null);
+    if (!current) throw new Error('Not logged in.');
+    const removed = current.addresses.find((a) => a.id === id);
+    const remaining = current.addresses.filter((a) => a.id !== id);
+    if (removed?.isDefault && remaining.length > 0) {
+      remaining[0] = { ...remaining[0], isDefault: true };
+    }
+    return this.updateProfile({ addresses: remaining });
   }
 
   async changePassword(oldPassword: string, newPassword: string): Promise<void> {

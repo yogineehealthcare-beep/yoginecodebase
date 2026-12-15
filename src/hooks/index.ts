@@ -6,3 +6,7 @@ export * from './useSettings';
 export * from './useOrders';
 export * from './useDashboard';
 export * from './useReviews';
+export * from './useCertificates';
+export * from './useCoupons';
+export * from './useBotanicals';
+export * from './useDoctorProfile';

@@ -6,21 +6,29 @@ use App\Http\Controllers\Controller;
 use App\Models\AdminActivity;
 use App\Models\Announcement;
 use App\Models\Banner;
+use App\Models\BotanicalIngredient;
 use App\Models\Category;
+use App\Models\Certificate;
 use App\Models\Coupon;
 use App\Models\Customer;
+use App\Models\DoctorProfile;
 use App\Models\Faq;
 use App\Models\HomepageSection;
 use App\Models\Order;
+use App\Models\OrderCancellationRequest;
 use App\Models\PolicyPage;
 use App\Models\Product;
 use App\Models\ReviewMedia;
 use App\Models\SiteSetting;
+use App\Models\WhatsAppMessageLog;
+use App\Services\OrderLifecycleService;
+use App\Services\WhatsAppCloudService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -40,20 +48,21 @@ class AdminController extends Controller
 
     public function dashboard(): JsonResponse
     {
-        $orders = Order::all();
+        $orders = Order::confirmed()->get();
         $products = Product::all();
 
         return response()->json([
             'data' => [
-                'totalSales' => (int) $orders->where('fulfillment_status', '!=', 'cancelled')->sum('total_paise'),
+                'totalSales' => (int) $orders->whereNotIn('fulfillment_status', ['cancelled', 'declined'])->sum('total_paise'),
                 'totalRevenue' => (int) $orders->where('payment_status', 'paid')->sum('total_paise'),
                 'totalOrders' => $orders->count(),
                 'pendingOrders' => $orders->where('fulfillment_status', 'placed')->count(),
-                'confirmedOrders' => $orders->where('fulfillment_status', 'confirmed')->count(),
+                'confirmedOrders' => $orders->whereIn('fulfillment_status', ['confirmed', 'accepted'])->count(),
                 'packedOrders' => $orders->where('fulfillment_status', 'packed')->count(),
-                'shippedOrders' => $orders->where('fulfillment_status', 'shipped')->count(),
+                'shippedOrders' => $orders->whereIn('fulfillment_status', ['shipped', 'dispatched', 'reached_nearest_hub', 'out_for_delivery'])->count(),
                 'deliveredOrders' => $orders->where('fulfillment_status', 'delivered')->count(),
-                'cancelledOrders' => $orders->where('fulfillment_status', 'cancelled')->count(),
+                'cancelledOrders' => $orders->whereIn('fulfillment_status', ['cancelled', 'declined'])->count(),
+                'unconfirmedAttempts' => Order::attempts()->count(),
                 'totalCustomers' => Customer::count(),
                 'totalProducts' => $products->count(),
                 'activeProducts' => $products->where('status', 'published')->count(),
@@ -65,7 +74,8 @@ class AdminController extends Controller
 
     public function revenueChart(): JsonResponse
     {
-        $rows = Order::where('fulfillment_status', '!=', 'cancelled')
+        $rows = Order::confirmed()
+            ->whereNotIn('fulfillment_status', ['cancelled', 'declined'])
             ->selectRaw('DATE(created_at) as d, SUM(total_paise) as rev, COUNT(*) as cnt')
             ->groupBy('d')
             ->orderBy('d')
@@ -80,8 +90,11 @@ class AdminController extends Controller
     {
         $limit = max(1, min(20, (int) $request->query('limit', 5)));
         $rows = DB::table('order_items')
-            ->select('product_id', 'product_name', 'image', DB::raw('SUM(quantity) as sold_count'), DB::raw('SUM(quantity * price_paise) as rev'))
-            ->groupBy('product_id', 'product_name', 'image')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('orders.is_confirmed', true)
+            ->whereNotIn('orders.fulfillment_status', ['cancelled', 'declined'])
+            ->select('order_items.product_id', 'order_items.product_name', 'order_items.image', DB::raw('SUM(order_items.quantity) as sold_count'), DB::raw('SUM(order_items.quantity * order_items.price_paise) as rev'))
+            ->groupBy('order_items.product_id', 'order_items.product_name', 'order_items.image')
             ->orderByDesc('sold_count')
             ->limit($limit)
             ->get()
@@ -153,17 +166,76 @@ class AdminController extends Controller
             'mrpPaise' => ['required', 'integer', 'min:0'],
             'pricePaise' => ['required', 'integer', 'min:0'],
             'stock' => ['required', 'integer', 'min:0'],
+            'weightGrams' => ['nullable', 'integer', 'min:1', 'max:100000'],
             'lowStockThreshold' => ['sometimes', 'integer', 'min:0'],
-            'images' => ['required', 'array', 'min:1'],
+            'images' => ['required_without:mediaItems', 'array'],
+            'desktopCardImage' => ['nullable', 'string', 'max:500'],
+            'mobileCardImage' => ['nullable', 'string', 'max:500'],
+            'desktopCardImagePath' => ['nullable', 'string', 'max:500'],
+            'mobileCardImagePath' => ['nullable', 'string', 'max:500'],
             'videoUrl' => ['nullable', 'string', 'max:500'],
+            'mediaItems' => ['sometimes', 'array', 'min:1'],
+            'mediaItems.*.id' => ['nullable', 'string', 'max:80'],
+            'mediaItems.*.type' => ['required_with:mediaItems', 'in:image,video'],
+            'mediaItems.*.url' => ['required_with:mediaItems', 'string', 'max:500'],
+            'mediaItems.*.sortOrder' => ['nullable', 'integer', 'min:0'],
+            'mediaItems.*.isEnabled' => ['nullable', 'boolean'],
+            'mediaItems.*.isPrimary' => ['nullable', 'boolean'],
             'badge' => ['nullable', 'string', 'max:32'],
             'isFeatured' => ['sometimes', 'boolean'],
             'isBestSeller' => ['sometimes', 'boolean'],
             'status' => ['sometimes', 'in:published,draft,archived'],
             'variants' => ['sometimes', 'array'],
+            'variants.*.id' => ['nullable', 'string', 'max:80'],
+            'variants.*.name' => ['nullable', 'string', 'max:120'],
+            'variants.*.sku' => ['nullable', 'string', 'max:80'],
+            'variants.*.mrpPaise' => ['required', 'integer', 'min:0'],
+            'variants.*.pricePaise' => ['required', 'integer', 'min:0'],
+            'variants.*.stock' => ['required', 'integer', 'min:0'],
+            'variants.*.weightGrams' => ['nullable', 'integer', 'min:1', 'max:100000'],
+            'variants.*.isDefault' => ['sometimes', 'boolean'],
+            'certificate' => ['sometimes', 'nullable', 'array'],
+            'certificate.enabled' => ['sometimes', 'boolean'],
+            'certificate.title' => ['nullable', 'string', 'max:191'],
+            'certificate.authority' => ['nullable', 'string', 'max:255'],
+            'certificate.number' => ['nullable', 'string', 'max:191'],
+            'certificate.issueDate' => ['nullable', 'string', 'max:80'],
+            'certificate.filePath' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $product = DB::transaction(function () use ($validated): Product {
+        $certInput = is_array($validated['certificate'] ?? null) ? $validated['certificate'] : [];
+        $certFilePath = array_key_exists('filePath', $certInput)
+            ? Banner::normalizeStoredPath($certInput['filePath'] ? (string) $certInput['filePath'] : null, 'certificate.filePath')
+            : null;
+        $desktopCardPath = $this->resolveProductCardInput($request->all(), 'desktopCardImage', 'desktopCardImagePath', 'desktop_card_image');
+        $mobileCardPath = $this->resolveProductCardInput($request->all(), 'mobileCardImage', 'mobileCardImagePath', 'mobile_card_image');
+
+        $product = DB::transaction(function () use ($validated, $certInput, $certFilePath, $desktopCardPath, $mobileCardPath): Product {
+            $rawMedia = $validated['mediaItems'] ?? [];
+            if (empty($rawMedia)) {
+                foreach ($validated['images'] ?? [] as $idx => $url) {
+                    $rawMedia[] = [
+                        'id' => 'pm-img-' . ($idx + 1),
+                        'type' => 'image',
+                        'url' => $url,
+                        'sortOrder' => $idx,
+                        'isEnabled' => true,
+                        'isPrimary' => $idx === 0,
+                    ];
+                }
+                if (! empty($validated['videoUrl'])) {
+                    $rawMedia[] = [
+                        'id' => 'pm-vid-1',
+                        'type' => 'video',
+                        'url' => $validated['videoUrl'],
+                        'sortOrder' => count($rawMedia),
+                        'isEnabled' => true,
+                        'isPrimary' => false,
+                    ];
+                }
+            }
+            $syncedMedia = Product::syncMediaPayload($rawMedia);
+
             $p = Product::create([
                 'category_id' => (int) $validated['categoryId'],
                 'name' => $validated['name'],
@@ -178,25 +250,26 @@ class AdminController extends Controller
                 'mrp_paise' => $validated['mrpPaise'],
                 'price_paise' => $validated['pricePaise'],
                 'stock' => $validated['stock'],
+                'weight_grams' => isset($validated['weightGrams']) && $validated['weightGrams'] !== null ? (int) $validated['weightGrams'] : null,
                 'low_stock_threshold' => $validated['lowStockThreshold'] ?? 10,
-                'images' => $validated['images'],
-                'video_url' => $validated['videoUrl'] ?? null,
+                'images' => $syncedMedia['images'],
+                'desktop_card_image' => $desktopCardPath,
+                'mobile_card_image' => $mobileCardPath,
+                'video_url' => $syncedMedia['video_url'],
+                'media_items' => $syncedMedia['media_items'],
                 'badge' => $validated['badge'] ?? '',
                 'is_featured' => (bool) ($validated['isFeatured'] ?? false),
                 'is_best_seller' => (bool) ($validated['isBestSeller'] ?? false),
                 'status' => $validated['status'] ?? 'published',
+                'certificate_enabled' => (bool) ($certInput['enabled'] ?? false),
+                'certificate_title' => isset($certInput['title']) ? trim((string) $certInput['title']) : null,
+                'certificate_authority' => isset($certInput['authority']) ? trim((string) $certInput['authority']) : null,
+                'certificate_number' => isset($certInput['number']) ? trim((string) $certInput['number']) : null,
+                'certificate_issue_date' => isset($certInput['issueDate']) ? trim((string) $certInput['issueDate']) : null,
+                'certificate_file_path' => $certFilePath,
             ]);
 
-            foreach ($validated['variants'] ?? [] as $v) {
-                $p->variants()->create([
-                    'name' => $v['name'],
-                    'sku' => $v['sku'],
-                    'mrp_paise' => (int) $v['mrpPaise'],
-                    'price_paise' => (int) $v['pricePaise'],
-                    'stock' => (int) $v['stock'],
-                    'is_default' => (bool) ($v['isDefault'] ?? false),
-                ]);
-            }
+            $this->syncProductVariants($p, $validated['variants'] ?? []);
 
             return $p;
         });
@@ -214,7 +287,49 @@ class AdminController extends Controller
         }
 
         $data = $request->all();
-        DB::transaction(function () use ($product, $data): void {
+        $oldCertFile = $product->certificate_file_path;
+        $newCertFile = $oldCertFile;
+        $oldDesktopCardFile = $product->desktop_card_image;
+        $newDesktopCardFile = $oldDesktopCardFile;
+        $oldMobileCardFile = $product->mobile_card_image;
+        $newMobileCardFile = $oldMobileCardFile;
+
+        if (array_key_exists('desktopCardImage', $data) || array_key_exists('mobileCardImage', $data) || array_key_exists('desktopCardImagePath', $data) || array_key_exists('mobileCardImagePath', $data)) {
+            $request->validate([
+                'desktopCardImage' => ['nullable', 'string', 'max:500'],
+                'mobileCardImage' => ['nullable', 'string', 'max:500'],
+                'desktopCardImagePath' => ['nullable', 'string', 'max:500'],
+                'mobileCardImagePath' => ['nullable', 'string', 'max:500'],
+            ]);
+        }
+
+        if (array_key_exists('certificate', $data)) {
+            $request->validate([
+                'certificate' => ['nullable', 'array'],
+                'certificate.enabled' => ['sometimes', 'boolean'],
+                'certificate.title' => ['nullable', 'string', 'max:191'],
+                'certificate.authority' => ['nullable', 'string', 'max:255'],
+                'certificate.number' => ['nullable', 'string', 'max:191'],
+                'certificate.issueDate' => ['nullable', 'string', 'max:80'],
+                'certificate.filePath' => ['nullable', 'string', 'max:500'],
+            ]);
+        }
+
+        if (array_key_exists('variants', $data)) {
+            $request->validate([
+                'variants' => ['nullable', 'array'],
+                'variants.*.id' => ['nullable', 'string', 'max:80'],
+                'variants.*.name' => ['nullable', 'string', 'max:120'],
+                'variants.*.sku' => ['nullable', 'string', 'max:80'],
+                'variants.*.mrpPaise' => ['required', 'integer', 'min:0'],
+                'variants.*.pricePaise' => ['required', 'integer', 'min:0'],
+                'variants.*.stock' => ['required', 'integer', 'min:0'],
+                'variants.*.weightGrams' => ['nullable', 'integer', 'min:1', 'max:100000'],
+                'variants.*.isDefault' => ['sometimes', 'boolean'],
+            ]);
+        }
+
+        DB::transaction(function () use ($product, $data, &$newCertFile, &$newDesktopCardFile, &$newMobileCardFile): void {
             $map = [
                 'name' => 'name',
                 'slug' => 'slug',
@@ -229,6 +344,7 @@ class AdminController extends Controller
                 'mrpPaise' => 'mrp_paise',
                 'pricePaise' => 'price_paise',
                 'stock' => 'stock',
+                'weightGrams' => 'weight_grams',
                 'lowStockThreshold' => 'low_stock_threshold',
                 'images' => 'images',
                 'videoUrl' => 'video_url',
@@ -241,31 +357,153 @@ class AdminController extends Controller
             $updates = [];
             foreach ($map as $camel => $col) {
                 if (array_key_exists($camel, $data)) {
-                    $updates[$col] = $data[$camel];
+                    if ($col === 'weight_grams') {
+                        $updates[$col] = ($data[$camel] === null || $data[$camel] === '') ? null : max(1, (int) $data[$camel]);
+                    } else {
+                        $updates[$col] = in_array($col, ['mrp_paise', 'price_paise', 'stock', 'low_stock_threshold'], true)
+                            ? max(0, (int) $data[$camel])
+                            : $data[$camel];
+                    }
                 }
             }
+
+            if (array_key_exists('mediaItems', $data) && is_array($data['mediaItems'])) {
+                $syncedMedia = Product::syncMediaPayload($data['mediaItems']);
+                $updates['media_items'] = $syncedMedia['media_items'];
+                $updates['images'] = $syncedMedia['images'];
+                $updates['video_url'] = $syncedMedia['video_url'];
+            } elseif (array_key_exists('images', $data) || array_key_exists('videoUrl', $data)) {
+                $nextImages = array_key_exists('images', $data) && is_array($data['images'])
+                    ? $data['images']
+                    : ($product->images ?? []);
+                $nextVideo = array_key_exists('videoUrl', $data)
+                    ? $data['videoUrl']
+                    : $product->video_url;
+                $rawMedia = [];
+                foreach ($nextImages as $idx => $url) {
+                    $rawMedia[] = [
+                        'id' => 'pm-img-' . ($idx + 1),
+                        'type' => 'image',
+                        'url' => $url,
+                        'sortOrder' => $idx,
+                        'isEnabled' => true,
+                        'isPrimary' => $idx === 0,
+                    ];
+                }
+                if (! empty($nextVideo)) {
+                    $rawMedia[] = [
+                        'id' => 'pm-vid-1',
+                        'type' => 'video',
+                        'url' => $nextVideo,
+                        'sortOrder' => count($rawMedia),
+                        'isEnabled' => true,
+                        'isPrimary' => false,
+                    ];
+                }
+                $syncedMedia = Product::syncMediaPayload($rawMedia);
+                $updates['media_items'] = $syncedMedia['media_items'];
+                $updates['images'] = $syncedMedia['images'];
+                $updates['video_url'] = $syncedMedia['video_url'];
+            }
+
+            if (array_key_exists('certificate', $data)) {
+                $cert = is_array($data['certificate']) ? $data['certificate'] : null;
+                if ($cert === null) {
+                    $updates['certificate_enabled'] = false;
+                    $updates['certificate_title'] = null;
+                    $updates['certificate_authority'] = null;
+                    $updates['certificate_number'] = null;
+                    $updates['certificate_issue_date'] = null;
+                    $updates['certificate_file_path'] = null;
+                    $newCertFile = null;
+                } else {
+                    if (array_key_exists('enabled', $cert)) {
+                        $updates['certificate_enabled'] = $this->parseBool($cert['enabled'], false);
+                    }
+                    if (array_key_exists('title', $cert)) {
+                        $updates['certificate_title'] = trim((string) ($cert['title'] ?? '')) ?: null;
+                    }
+                    if (array_key_exists('authority', $cert)) {
+                        $updates['certificate_authority'] = trim((string) ($cert['authority'] ?? '')) ?: null;
+                    }
+                    if (array_key_exists('number', $cert)) {
+                        $updates['certificate_number'] = trim((string) ($cert['number'] ?? '')) ?: null;
+                    }
+                    if (array_key_exists('issueDate', $cert)) {
+                        $updates['certificate_issue_date'] = trim((string) ($cert['issueDate'] ?? '')) ?: null;
+                    }
+                    if (array_key_exists('filePath', $cert)) {
+                        $normalized = Banner::normalizeStoredPath(
+                            $cert['filePath'] ? (string) $cert['filePath'] : null,
+                            'certificate.filePath',
+                        );
+                        $updates['certificate_file_path'] = $normalized;
+                        $newCertFile = $normalized;
+                    }
+                }
+            }
+
+            if ($this->hasProductCardKey($data, 'desktopCardImage', 'desktopCardImagePath', 'desktop_card_image')) {
+                $newDesktopCardFile = $this->resolveProductCardInput($data, 'desktopCardImage', 'desktopCardImagePath', 'desktop_card_image');
+                $updates['desktop_card_image'] = $newDesktopCardFile;
+            }
+            if ($this->hasProductCardKey($data, 'mobileCardImage', 'mobileCardImagePath', 'mobile_card_image')) {
+                $newMobileCardFile = $this->resolveProductCardInput($data, 'mobileCardImage', 'mobileCardImagePath', 'mobile_card_image');
+                $updates['mobile_card_image'] = $newMobileCardFile;
+            }
+
             if (! empty($updates)) {
                 $product->update($updates);
             }
 
             if (array_key_exists('variants', $data) && is_array($data['variants'])) {
-                $product->variants()->delete();
-                foreach ($data['variants'] as $v) {
-                    $product->variants()->create([
-                        'name' => $v['name'],
-                        'sku' => $v['sku'],
-                        'mrp_paise' => (int) $v['mrpPaise'],
-                        'price_paise' => (int) $v['pricePaise'],
-                        'stock' => (int) $v['stock'],
-                        'is_default' => (bool) ($v['isDefault'] ?? false),
-                    ]);
-                }
+                $this->syncProductVariants($product, $data['variants']);
             }
         });
+
+        $cleanupCandidates = [];
+        if ($oldCertFile && $oldCertFile !== $newCertFile && Banner::isManagedPublicStoragePath($oldCertFile)) {
+            $cleanupCandidates[] = $oldCertFile;
+        }
+        if ($oldDesktopCardFile && $oldDesktopCardFile !== $newDesktopCardFile && Banner::isManagedPublicStoragePath($oldDesktopCardFile)) {
+            $cleanupCandidates[] = $oldDesktopCardFile;
+        }
+        if ($oldMobileCardFile && $oldMobileCardFile !== $newMobileCardFile && Banner::isManagedPublicStoragePath($oldMobileCardFile)) {
+            $cleanupCandidates[] = $oldMobileCardFile;
+        }
+        if (! empty($cleanupCandidates)) {
+            $this->deleteUnusedBannerFiles($cleanupCandidates);
+        }
 
         $this->logActivity($request, 'Product Updated', "Updated product: {$product->name}");
 
         return response()->json(['data' => $product->fresh('variants')->toApiArray()]);
+    }
+
+    /**
+     * Replace a product's variants preserving optional (NULL) pack size names.
+     */
+    private function syncProductVariants(Product $product, array $variants): void
+    {
+        $product->variants()->delete();
+
+        foreach ($variants as $v) {
+            if (! is_array($v)) {
+                continue;
+            }
+            $rawName = isset($v['name']) ? trim((string) $v['name']) : '';
+            $rawSku = isset($v['sku']) ? trim((string) $v['sku']) : '';
+
+            $product->variants()->create([
+                'name' => $rawName !== '' ? $rawName : null,
+                'sku' => $rawSku !== '' ? $rawSku : $product->sku,
+                'mrp_paise' => max(0, (int) ($v['mrpPaise'] ?? 0)),
+                'price_paise' => max(0, (int) ($v['pricePaise'] ?? 0)),
+                'stock' => max(0, (int) ($v['stock'] ?? 0)),
+                'weight_grams' => isset($v['weightGrams']) && $v['weightGrams'] !== '' && $v['weightGrams'] !== null ? max(1, (int) $v['weightGrams']) : null,
+                'is_default' => (bool) ($v['isDefault'] ?? false),
+            ]);
+        }
     }
 
     public function productDestroy(Request $request, int $id): JsonResponse
@@ -355,12 +593,37 @@ class AdminController extends Controller
 
     public function orders(Request $request): JsonResponse
     {
-        $query = Order::with('items')->orderByDesc('created_at');
+        $scope = strtolower((string) $request->query('scope', 'confirmed'));
+
+        return $this->listOrdersByScope($request, $scope === 'attempts' ? 'attempts' : 'confirmed');
+    }
+
+    public function paymentAttempts(Request $request): JsonResponse
+    {
+        return $this->listOrdersByScope($request, 'attempts');
+    }
+
+    private function listOrdersByScope(Request $request, string $scope): JsonResponse
+    {
+        $query = Order::with(['items', 'cancellationRequest'])->orderByDesc('created_at');
+        if ($scope === 'attempts') {
+            $query->attempts();
+        } else {
+            $query->confirmed();
+        }
+
         if ($status = $request->query('status')) {
             $query->where('fulfillment_status', $status);
         }
         if ($payStatus = $request->query('paymentStatus')) {
             $query->where('payment_status', $payStatus);
+        }
+        if ($cancellationStatus = $request->query('cancellationStatus')) {
+            if ($cancellationStatus === 'any') {
+                $query->whereHas('cancellationRequests');
+            } else {
+                $query->whereHas('cancellationRequests', fn ($q) => $q->where('status', $cancellationStatus));
+            }
         }
         if ($search = trim((string) $request->query('search', ''))) {
             $query->where('order_number', 'like', "%{$search}%");
@@ -380,7 +643,7 @@ class AdminController extends Controller
 
     public function orderShow(int $id): JsonResponse
     {
-        $order = Order::with('items')->find($id);
+        $order = Order::with(['items', 'cancellationRequest'])->find($id);
         if (! $order) {
             return response()->json(['message' => 'Order not found.'], 404);
         }
@@ -392,26 +655,25 @@ class AdminController extends Controller
     {
         $order = Order::with('items')->findOrFail($id);
         $v = $request->validate([
-            'status' => ['required', 'string'],
+            'status' => ['required', 'string', 'max:40'],
             'note' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $history = $order->status_history ?? [];
-        $history[] = [
-            'fromStatus' => $order->fulfillment_status,
-            'toStatus' => $v['status'],
-            'timestamp' => now()->toIso8601String(),
-            'note' => $v['note'] ?? null,
-            'adminId' => (string) ($request->user()?->id ?? ''),
-        ];
+        /** @var OrderLifecycleService $lifecycle */
+        $lifecycle = app(OrderLifecycleService::class);
+        $admin = $request->user();
+        $updated = $lifecycle->transitionStatus(
+            $order,
+            $v['status'],
+            'admin_dashboard',
+            $admin?->name ?? 'Admin Dashboard',
+            $admin?->id ? (string) $admin->id : null,
+            $v['note'] ?? null,
+        );
 
-        $order->update([
-            'fulfillment_status' => $v['status'],
-            'status_history' => $history,
-        ]);
-        $this->logActivity($request, 'Order Status Updated', "{$order->order_number} -> {$v['status']}");
+        $this->logActivity($request, 'Order Status Updated', "{$updated->order_number} -> {$updated->fulfillment_status}");
 
-        return response()->json(['data' => $order->fresh('items')->toApiArray()]);
+        return response()->json(['data' => $updated->toApiArray()]);
     }
 
     public function orderUpdatePaymentStatus(Request $request, int $id): JsonResponse
@@ -433,7 +695,111 @@ class AdminController extends Controller
         ]);
         $order->update(['refund_status' => $v['status'], 'refund_note' => $v['note'] ?? $order->refund_note]);
 
-        return response()->json(['data' => $order->fresh('items')->toApiArray()]);
+        return response()->json(['data' => $order->fresh(['items', 'cancellationRequest'])->toApiArray()]);
+    }
+
+    public function approveCancellationRequest(Request $request, int $id): JsonResponse
+    {
+        $order = Order::with(['items', 'cancellationRequest'])->findOrFail($id);
+        $v = $request->validate(['adminResponse' => ['nullable', 'string', 'max:500']]);
+        $note = trim((string) ($v['adminResponse'] ?? ''));
+        $admin = $request->user();
+
+        $updated = DB::transaction(function () use ($order, $admin, $note): Order {
+            /** @var Order $locked */
+            $locked = Order::with('items')->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $cancelReq = $locked->cancellationRequests()
+                ->where('status', OrderCancellationRequest::STATUS_REQUESTED)
+                ->latest('id')
+                ->first();
+
+            if (! $cancelReq) {
+                throw ValidationException::withMessages([
+                    'cancellation' => ['No pending cancellation request exists for this order.'],
+                ]);
+            }
+
+            if (! in_array($locked->fulfillment_status, ['placed', 'confirmed', 'accepted', 'packed'], true)) {
+                throw ValidationException::withMessages([
+                    'cancellation' => ['This order can no longer be cancelled at its current fulfillment stage.'],
+                ]);
+            }
+
+            $cancelReq->update([
+                'status' => OrderCancellationRequest::STATUS_APPROVED,
+                'admin_response' => $note !== '' ? $note : 'Cancellation approved by store admin.',
+                'reviewed_by_admin_id' => $admin?->id,
+                'reviewed_at' => now(),
+            ]);
+
+            /** @var OrderLifecycleService $lifecycle */
+            $lifecycle = app(OrderLifecycleService::class);
+
+            return $lifecycle->transitionStatus(
+                $locked,
+                'cancelled',
+                'admin_dashboard',
+                $admin?->name ?? 'Admin Dashboard',
+                $admin?->id ? (string) $admin->id : null,
+                'Cancellation request approved'.($note !== '' ? ": {$note}" : ''),
+            );
+        });
+
+        $this->logActivity($request, 'Cancellation Request Approved', "{$updated->order_number}");
+
+        return response()->json(['data' => $updated->fresh(['items', 'cancellationRequest'])->toApiArray()]);
+    }
+
+    public function rejectCancellationRequest(Request $request, int $id): JsonResponse
+    {
+        $order = Order::with(['items', 'cancellationRequest'])->findOrFail($id);
+        $v = $request->validate(['adminResponse' => ['nullable', 'string', 'max:500']]);
+        $note = trim((string) ($v['adminResponse'] ?? ''));
+        if ($note === '') {
+            $note = 'Cancellation request declined; order remains active.';
+        }
+        $admin = $request->user();
+
+        $updated = DB::transaction(function () use ($order, $admin, $note): Order {
+            /** @var Order $locked */
+            $locked = Order::with('items')->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $cancelReq = $locked->cancellationRequests()
+                ->where('status', OrderCancellationRequest::STATUS_REQUESTED)
+                ->latest('id')
+                ->first();
+
+            if (! $cancelReq) {
+                throw ValidationException::withMessages([
+                    'cancellation' => ['No pending cancellation request exists for this order.'],
+                ]);
+            }
+
+            $cancelReq->update([
+                'status' => OrderCancellationRequest::STATUS_REJECTED,
+                'admin_response' => $note,
+                'reviewed_by_admin_id' => $admin?->id,
+                'reviewed_at' => now(),
+            ]);
+
+            $history = is_array($locked->status_history) ? $locked->status_history : [];
+            $history[] = [
+                'fromStatus' => $locked->fulfillment_status,
+                'toStatus' => $locked->fulfillment_status,
+                'timestamp' => now()->toIso8601String(),
+                'note' => "Cancellation request rejected: {$note}",
+                'actorType' => 'admin_dashboard',
+                'actorLabel' => $admin?->name ?? 'Admin Dashboard',
+                'adminId' => $admin?->id ? (string) $admin->id : null,
+            ];
+
+            $locked->update(['status_history' => $history]);
+
+            return $locked->fresh(['items', 'cancellationRequest']);
+        });
+
+        $this->logActivity($request, 'Cancellation Request Rejected', "{$updated->order_number}");
+
+        return response()->json(['data' => $updated->toApiArray()]);
     }
 
     public function coupons(): JsonResponse
@@ -544,6 +910,9 @@ class AdminController extends Controller
             'description' => trim((string) ($d['description'] ?? '')),
             'desktop_image' => $desktopPath,
             'mobile_image' => $mobilePath,
+            'desktop_backup_image' => $this->resolveOptionalStoredPath($d['desktopBackupImage'] ?? $d['desktop_backup_image'] ?? null, 'desktopBackupImage'),
+            'mobile_backup_image' => $this->resolveOptionalStoredPath($d['mobileBackupImage'] ?? $d['mobile_backup_image'] ?? null, 'mobileBackupImage'),
+            'adaptation_report' => is_array($d['adaptationReport'] ?? null) ? $d['adaptationReport'] : null,
             'video_url' => $videoPath,
             'poster_image' => $posterPath,
             'focal_point' => $d['focalPoint'] ?? $d['focal_point'] ?? 'center center',
@@ -576,7 +945,7 @@ class AdminController extends Controller
         $b = Banner::findOrFail($id);
         $d = $request->all();
         $warnings = [];
-        $oldPaths = [$b->desktop_image, $b->mobile_image, $b->poster_image, $b->video_url];
+        $oldPaths = [$b->desktop_image, $b->mobile_image, $b->desktop_backup_image, $b->mobile_backup_image, $b->poster_image, $b->video_url];
 
         $newDesktop = $b->desktop_image;
         if ($this->hasAnyInputOrFile($request, ['desktop_image', 'desktopImage', 'desktopImagePath'])) {
@@ -604,6 +973,16 @@ class AdminController extends Controller
             $newVideo = $this->resolveBannerMediaField($request, ['video', 'video_file', 'video_url', 'videoUrl'], false, null, $warnings);
         }
 
+        $newDesktopBackup = array_key_exists('desktopBackupImage', $d) || array_key_exists('desktop_backup_image', $d)
+            ? $this->resolveOptionalStoredPath($d['desktopBackupImage'] ?? $d['desktop_backup_image'] ?? null, 'desktopBackupImage')
+            : $b->desktop_backup_image;
+        $newMobileBackup = array_key_exists('mobileBackupImage', $d) || array_key_exists('mobile_backup_image', $d)
+            ? $this->resolveOptionalStoredPath($d['mobileBackupImage'] ?? $d['mobile_backup_image'] ?? null, 'mobileBackupImage')
+            : $b->mobile_backup_image;
+        $newAdaptationReport = array_key_exists('adaptationReport', $d)
+            ? (is_array($d['adaptationReport']) ? $d['adaptationReport'] : null)
+            : $b->adaptation_report;
+
         $b->update([
             'placement' => $d['placement'] ?? $b->placement,
             'media_type' => $d['mediaType'] ?? $d['media_type'] ?? $b->media_type,
@@ -615,6 +994,9 @@ class AdminController extends Controller
             'description' => array_key_exists('description', $d) ? (string) ($d['description'] ?? '') : $b->description,
             'desktop_image' => $newDesktop,
             'mobile_image' => $newMobile,
+            'desktop_backup_image' => $newDesktopBackup,
+            'mobile_backup_image' => $newMobileBackup,
+            'adaptation_report' => $newAdaptationReport,
             'video_url' => $newVideo,
             'poster_image' => $newPoster,
             'focal_point' => $d['focalPoint'] ?? $d['focal_point'] ?? $b->focal_point ?? 'center center',
@@ -639,7 +1021,7 @@ class AdminController extends Controller
         ]);
 
         // Clean up replaced storage files only after DB update succeeds and only if unreferenced elsewhere
-        $replacedPaths = array_diff(array_filter($oldPaths), [$newDesktop, $newMobile, $newPoster, $newVideo]);
+        $replacedPaths = array_diff(array_filter($oldPaths), array_filter([$newDesktop, $newMobile, $newDesktopBackup, $newMobileBackup, $newPoster, $newVideo]));
         $this->deleteUnusedBannerFiles(array_values($replacedPaths));
 
         $this->logActivity($request, 'Banner Updated', "Updated banner '{$b->title}'");
@@ -659,7 +1041,14 @@ class AdminController extends Controller
             return response()->json(null, 204);
         }
 
-        $oldPaths = array_filter([$b->desktop_image, $b->mobile_image, $b->poster_image, $b->video_url]);
+        $oldPaths = array_filter([
+            $b->desktop_image,
+            $b->mobile_image,
+            $b->desktop_backup_image,
+            $b->mobile_backup_image,
+            $b->poster_image,
+            $b->video_url,
+        ]);
         $b->delete();
         $this->deleteUnusedBannerFiles($oldPaths);
 
@@ -673,6 +1062,335 @@ class AdminController extends Controller
         }
 
         return response()->json(['message' => 'Reordered']);
+    }
+
+    public function certificates(): JsonResponse
+    {
+        $items = Certificate::orderBy('sort_order')->orderBy('id')->get();
+
+        return response()->json([
+            'data' => $items->map(fn (Certificate $c) => $c->toApiArray())->values(),
+        ]);
+    }
+
+    public function certificateStore(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:191'],
+            'issuingOrganization' => ['required', 'string', 'max:191'],
+            'issuedDate' => ['nullable', 'string', 'max:100'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'imageUrl' => ['nullable', 'string', 'max:500'],
+            'imagePath' => ['nullable', 'string', 'max:500'],
+            'pdfUrl' => ['nullable', 'string', 'max:500'],
+            'pdfPath' => ['nullable', 'string', 'max:500'],
+            'sortOrder' => ['sometimes', 'integer', 'min:1'],
+            'isPublished' => ['sometimes', 'boolean'],
+        ]);
+
+        $imagePath = null;
+        if ($request->hasFile('image')) {
+            $file = $request->file('image');
+            $this->validateSafeImageUpload($file, 'image');
+            $imagePath = Storage::disk('public')->putFile('certificates', $file);
+        } else {
+            $rawImage = $validated['imagePath'] ?? $validated['imageUrl'] ?? null;
+            $imagePath = Certificate::normalizeImagePath($rawImage);
+        }
+
+        $pdfPath = null;
+        if ($request->hasFile('pdf')) {
+            $file = $request->file('pdf');
+            $this->validateSafePdfUpload($file, 'pdf');
+            $pdfPath = Storage::disk('public')->putFile('certificates', $file);
+        } else {
+            $rawPdf = $validated['pdfPath'] ?? $validated['pdfUrl'] ?? null;
+            $pdfPath = Certificate::normalizePdfPath($rawPdf);
+        }
+
+        $nextOrder = (int) ($validated['sortOrder'] ?? ((Certificate::max('sort_order') ?? 0) + 1));
+
+        $certificate = Certificate::create([
+            'title' => trim($validated['title']),
+            'issuing_organization' => trim($validated['issuingOrganization']),
+            'issued_date' => isset($validated['issuedDate']) ? trim((string) $validated['issuedDate']) : null,
+            'description' => isset($validated['description']) ? trim((string) $validated['description']) : null,
+            'image_path' => $imagePath,
+            'pdf_path' => $pdfPath,
+            'sort_order' => max(1, $nextOrder),
+            'is_published' => $this->parseBool($validated['isPublished'] ?? true, true),
+        ]);
+
+        $this->logActivity($request, 'Certificate Created', "Added certificate '{$certificate->title}'");
+
+        return response()->json(['data' => $certificate->toApiArray()], 201);
+    }
+
+    public function certificateUpdate(Request $request, int $id): JsonResponse
+    {
+        $certificate = Certificate::findOrFail($id);
+        $oldPaths = array_filter([$certificate->image_path, $certificate->pdf_path]);
+
+        $validated = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:191'],
+            'issuingOrganization' => ['sometimes', 'required', 'string', 'max:191'],
+            'issuedDate' => ['nullable', 'string', 'max:100'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'imageUrl' => ['nullable', 'string', 'max:500'],
+            'imagePath' => ['nullable', 'string', 'max:500'],
+            'pdfUrl' => ['nullable', 'string', 'max:500'],
+            'pdfPath' => ['nullable', 'string', 'max:500'],
+            'sortOrder' => ['sometimes', 'integer', 'min:1'],
+            'isPublished' => ['sometimes', 'boolean'],
+        ]);
+
+        $newImagePath = $certificate->image_path;
+        if ($request->hasFile('image')) {
+            $file = $request->file('image');
+            $this->validateSafeImageUpload($file, 'image');
+            $newImagePath = Storage::disk('public')->putFile('certificates', $file);
+        } elseif ($this->hasAnyInputOrFile($request, ['imagePath', 'imageUrl'])) {
+            $rawImage = $request->exists('imagePath') ? $request->input('imagePath') : $request->input('imageUrl');
+            $newImagePath = Certificate::normalizeImagePath($rawImage);
+        }
+
+        $newPdfPath = $certificate->pdf_path;
+        if ($request->hasFile('pdf')) {
+            $file = $request->file('pdf');
+            $this->validateSafePdfUpload($file, 'pdf');
+            $newPdfPath = Storage::disk('public')->putFile('certificates', $file);
+        } elseif ($this->hasAnyInputOrFile($request, ['pdfPath', 'pdfUrl'])) {
+            $rawPdf = $request->exists('pdfPath') ? $request->input('pdfPath') : $request->input('pdfUrl');
+            $newPdfPath = Certificate::normalizePdfPath($rawPdf);
+        }
+
+        $certificate->update([
+            'title' => array_key_exists('title', $validated) ? trim((string) $validated['title']) : $certificate->title,
+            'issuing_organization' => array_key_exists('issuingOrganization', $validated) ? trim((string) $validated['issuingOrganization']) : $certificate->issuing_organization,
+            'issued_date' => array_key_exists('issuedDate', $validated) ? trim((string) ($validated['issuedDate'] ?? '')) : $certificate->issued_date,
+            'description' => array_key_exists('description', $validated) ? trim((string) ($validated['description'] ?? '')) : $certificate->description,
+            'image_path' => $newImagePath,
+            'pdf_path' => $newPdfPath,
+            'sort_order' => array_key_exists('sortOrder', $validated) ? max(1, (int) $validated['sortOrder']) : $certificate->sort_order,
+            'is_published' => $this->hasAnyInputOrFile($request, ['isPublished'])
+                ? $this->parseBool($request->input('isPublished'), $certificate->is_published)
+                : $certificate->is_published,
+        ]);
+
+        $replacedPaths = array_diff($oldPaths, array_filter([$newImagePath, $newPdfPath]));
+        $this->deleteUnusedBannerFiles(array_values($replacedPaths));
+
+        $this->logActivity($request, 'Certificate Updated', "Updated certificate '{$certificate->title}'");
+
+        return response()->json(['data' => $certificate->fresh()->toApiArray()]);
+    }
+
+    public function certificateDestroy(Request $request, int $id): JsonResponse
+    {
+        $certificate = Certificate::find($id);
+        if (! $certificate) {
+            return response()->json(null, 204);
+        }
+
+        $title = $certificate->title;
+        $oldPaths = array_filter([$certificate->image_path, $certificate->pdf_path]);
+        $certificate->delete();
+        $this->deleteUnusedBannerFiles($oldPaths);
+        $this->logActivity($request, 'Certificate Deleted', "Removed certificate '{$title}'");
+
+        return response()->json(null, 204);
+    }
+
+    public function certificateReorder(Request $request): JsonResponse
+    {
+        foreach ((array) $request->input('ids', []) as $i => $id) {
+            Certificate::where('id', (int) $id)->update(['sort_order' => $i + 1]);
+        }
+
+        return response()->json(['message' => 'Reordered']);
+    }
+
+    public function botanicals(): JsonResponse
+    {
+        $items = BotanicalIngredient::orderBy('sort_order')->orderBy('id')->get();
+
+        return response()->json([
+            'data' => $items->map(fn (BotanicalIngredient $b) => $b->toApiArray())->values(),
+        ]);
+    }
+
+    public function botanicalStore(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'scientificName' => ['required', 'string', 'max:160'],
+            'partUsed' => ['nullable', 'string', 'max:120'],
+            'quantity' => ['nullable', 'string', 'max:60'],
+            'tagline' => ['nullable', 'string', 'max:191'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'sortOrder' => ['nullable', 'integer', 'min:1'],
+            'isActive' => ['nullable'],
+        ]);
+
+        $item = BotanicalIngredient::create([
+            'name' => trim($validated['name']),
+            'scientific_name' => trim($validated['scientificName']),
+            'part_used' => isset($validated['partUsed']) ? trim((string) $validated['partUsed']) : '',
+            'quantity' => isset($validated['quantity']) ? trim((string) $validated['quantity']) : '',
+            'tagline' => isset($validated['tagline']) ? trim((string) $validated['tagline']) : '',
+            'description' => isset($validated['description']) ? trim((string) $validated['description']) : '',
+            'sort_order' => max(1, (int) ($validated['sortOrder'] ?? (BotanicalIngredient::max('sort_order') + 1))),
+            'is_active' => $this->parseBool($request->input('isActive', true), true),
+        ]);
+
+        $this->logActivity($request, 'Botanical Added', "Added botanical ingredient '{$item->name}'");
+
+        return response()->json(['data' => $item->toApiArray()], 201);
+    }
+
+    public function botanicalUpdate(Request $request, int $id): JsonResponse
+    {
+        $item = BotanicalIngredient::findOrFail($id);
+
+        $validated = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:120'],
+            'scientificName' => ['sometimes', 'required', 'string', 'max:160'],
+            'partUsed' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'quantity' => ['sometimes', 'nullable', 'string', 'max:60'],
+            'tagline' => ['sometimes', 'nullable', 'string', 'max:191'],
+            'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'sortOrder' => ['sometimes', 'integer', 'min:1'],
+            'isActive' => ['sometimes'],
+        ]);
+
+        $item->update([
+            'name' => array_key_exists('name', $validated) ? trim($validated['name']) : $item->name,
+            'scientific_name' => array_key_exists('scientificName', $validated) ? trim($validated['scientificName']) : $item->scientific_name,
+            'part_used' => array_key_exists('partUsed', $validated) ? trim((string) ($validated['partUsed'] ?? '')) : $item->part_used,
+            'quantity' => array_key_exists('quantity', $validated) ? trim((string) ($validated['quantity'] ?? '')) : $item->quantity,
+            'tagline' => array_key_exists('tagline', $validated) ? trim((string) ($validated['tagline'] ?? '')) : $item->tagline,
+            'description' => array_key_exists('description', $validated) ? trim((string) ($validated['description'] ?? '')) : $item->description,
+            'sort_order' => array_key_exists('sortOrder', $validated) ? max(1, (int) $validated['sortOrder']) : $item->sort_order,
+            'is_active' => $this->hasAnyInputOrFile($request, ['isActive'])
+                ? $this->parseBool($request->input('isActive'), $item->is_active)
+                : $item->is_active,
+        ]);
+
+        $this->logActivity($request, 'Botanical Updated', "Updated botanical ingredient '{$item->name}'");
+
+        return response()->json(['data' => $item->fresh()->toApiArray()]);
+    }
+
+    public function botanicalDestroy(Request $request, int $id): JsonResponse
+    {
+        $item = BotanicalIngredient::find($id);
+        if (! $item) {
+            return response()->json(null, 204);
+        }
+
+        $name = $item->name;
+        $item->delete();
+        $this->logActivity($request, 'Botanical Deleted', "Deleted botanical ingredient '{$name}'");
+
+        return response()->json(null, 204);
+    }
+
+    public function botanicalReorder(Request $request): JsonResponse
+    {
+        foreach ((array) $request->input('ids', []) as $i => $id) {
+            BotanicalIngredient::where('id', (int) $id)->update(['sort_order' => $i + 1]);
+        }
+
+        return response()->json(['message' => 'Reordered']);
+    }
+
+    public function doctorProfile(): JsonResponse
+    {
+        $profile = DoctorProfile::first();
+        if (! $profile) {
+            $profile = DoctorProfile::create([
+                'section_heading' => 'Doctor Profile',
+                'full_name' => 'Dr. Amol Magadum',
+                'designation' => 'DOCTOR',
+                'qualifications' => 'B.A.M.S. | M.D. (Ayurveda)',
+                'photo_path' => 'doctor/dr-amol-magadum.jpg',
+                'is_visible' => true,
+            ]);
+        }
+
+        return response()->json(['data' => $profile->toApiArray()]);
+    }
+
+    public function doctorProfileUpdate(Request $request): JsonResponse
+    {
+        $profile = DoctorProfile::first();
+        if (! $profile) {
+            $profile = DoctorProfile::create([
+                'full_name' => 'Dr. Amol Magadum',
+                'designation' => 'DOCTOR',
+                'qualifications' => 'B.A.M.S. | M.D. (Ayurveda)',
+                'is_visible' => true,
+            ]);
+        }
+
+        $oldPhoto = $profile->photo_path;
+
+        $validated = $request->validate([
+            'sectionHeading' => ['nullable', 'string', 'max:191'],
+            'introText' => ['nullable', 'string', 'max:1500'],
+            'fullName' => ['sometimes', 'required', 'string', 'max:191'],
+            'designation' => ['nullable', 'string', 'max:191'],
+            'qualifications' => ['nullable', 'string', 'max:255'],
+            'specializations' => ['nullable', 'string', 'max:1500'],
+            'experience' => ['nullable', 'string', 'max:191'],
+            'biography' => ['nullable', 'string', 'max:3000'],
+            'formulationRole' => ['nullable', 'string', 'max:1500'],
+            'credentials' => ['nullable', 'string', 'max:1500'],
+            'photoPath' => ['nullable', 'string', 'max:500'],
+            'photoUrl' => ['nullable', 'string', 'max:500'],
+            'isVisible' => ['sometimes'],
+        ]);
+
+        $newPhoto = $profile->photo_path;
+        if ($request->hasFile('photo')) {
+            $file = $request->file('photo');
+            $this->validateSafeImageUpload($file, 'photo');
+            $newPhoto = Storage::disk('public')->putFile('doctor', $file);
+        } elseif ($this->hasAnyInputOrFile($request, ['photoPath', 'photoUrl'])) {
+            $raw = $request->exists('photoPath') ? $request->input('photoPath') : $request->input('photoUrl');
+            if ($raw === null || trim((string) $raw) === '') {
+                $newPhoto = null;
+            } else {
+                $newPhoto = Banner::normalizeStoredPath((string) $raw, 'photoPath');
+            }
+        }
+
+        $nullableTrim = static fn (mixed $v): ?string => ($v === null || trim((string) $v) === '') ? null : trim((string) $v);
+
+        $profile->update([
+            'section_heading' => array_key_exists('sectionHeading', $validated) ? $nullableTrim($validated['sectionHeading']) : $profile->section_heading,
+            'intro_text' => array_key_exists('introText', $validated) ? $nullableTrim($validated['introText']) : $profile->intro_text,
+            'full_name' => array_key_exists('fullName', $validated) ? trim((string) $validated['fullName']) : $profile->full_name,
+            'designation' => array_key_exists('designation', $validated) ? $nullableTrim($validated['designation']) : $profile->designation,
+            'qualifications' => array_key_exists('qualifications', $validated) ? $nullableTrim($validated['qualifications']) : $profile->qualifications,
+            'specializations' => array_key_exists('specializations', $validated) ? $nullableTrim($validated['specializations']) : $profile->specializations,
+            'experience' => array_key_exists('experience', $validated) ? $nullableTrim($validated['experience']) : $profile->experience,
+            'biography' => array_key_exists('biography', $validated) ? $nullableTrim($validated['biography']) : $profile->biography,
+            'formulation_role' => array_key_exists('formulationRole', $validated) ? $nullableTrim($validated['formulationRole']) : $profile->formulation_role,
+            'credentials' => array_key_exists('credentials', $validated) ? $nullableTrim($validated['credentials']) : $profile->credentials,
+            'photo_path' => $newPhoto,
+            'is_visible' => $this->hasAnyInputOrFile($request, ['isVisible'])
+                ? $this->parseBool($request->input('isVisible'), $profile->is_visible)
+                : $profile->is_visible,
+        ]);
+
+        if ($oldPhoto && $oldPhoto !== $newPhoto && $oldPhoto !== 'doctor/dr-amol-magadum.jpg') {
+            $this->deleteUnusedBannerFiles([$oldPhoto]);
+        }
+
+        $this->logActivity($request, 'Doctor Profile Updated', "Updated profile for '{$profile->full_name}'");
+
+        return response()->json(['data' => $profile->fresh()->toApiArray()]);
     }
 
     public function announcements(): JsonResponse
@@ -842,6 +1560,7 @@ class AdminController extends Controller
             'cod_charge_paise' => $d['codChargePaise'] ?? $s->cod_charge_paise,
             'promo_text' => $d['promoText'] ?? $s->promo_text,
             'announcement_enabled' => $d['announcementEnabled'] ?? $s->announcement_enabled,
+            'cms_config' => array_key_exists('cmsConfig', $d) ? $d['cmsConfig'] : $s->cms_config,
         ]);
 
         Cache::forget('site_settings:shipping');
@@ -849,32 +1568,172 @@ class AdminController extends Controller
         return response()->json(['data' => $s->fresh()->toApiArray()]);
     }
 
+    public function whatsappConfig(): JsonResponse
+    {
+        /** @var WhatsAppCloudService $wa */
+        $wa = app(WhatsAppCloudService::class);
+        $cfg = $wa->runtimeConfig();
+
+        return response()->json([
+            'data' => [
+                'enabled' => $cfg['enabled'],
+                'adminPhone' => $cfg['adminPhone'],
+                'sendCustomerUpdates' => $cfg['sendCustomerUpdates'],
+                'templateLanguage' => $cfg['templateLanguage'],
+                'adminOrderTemplate' => $cfg['adminOrderTemplate'],
+                'customerStatusTemplate' => $cfg['customerStatusTemplate'],
+                'apiConfigured' => $cfg['accessToken'] !== '' && $cfg['phoneNumberId'] !== '',
+                'verifyTokenConfigured' => $cfg['verifyToken'] !== '',
+                'appSecretConfigured' => $cfg['appSecret'] !== '',
+                'apiVersion' => $cfg['apiVersion'],
+                'phoneNumberIdMasked' => $cfg['phoneNumberId'] !== ''
+                    ? str_repeat('•', max(0, strlen($cfg['phoneNumberId']) - 4)).substr($cfg['phoneNumberId'], -4)
+                    : '',
+            ],
+        ]);
+    }
+
+    public function whatsappConfigUpdate(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'enabled' => ['sometimes', 'boolean'],
+            'adminPhone' => ['nullable', 'string', 'max:24'],
+            'sendCustomerUpdates' => ['sometimes', 'boolean'],
+            'templateLanguage' => ['nullable', 'string', 'max:20'],
+            'adminOrderTemplate' => ['nullable', 'string', 'max:120'],
+            'customerStatusTemplate' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $adminPhoneNormalized = ! empty($v['adminPhone'])
+            ? WhatsAppCloudService::normalizePhone($v['adminPhone'])
+            : '';
+        if (! empty($v['adminPhone']) && $adminPhoneNormalized === '') {
+            throw ValidationException::withMessages([
+                'adminPhone' => ['Enter a valid 10-digit Indian mobile number or international digits (10–15 digits).'],
+            ]);
+        }
+
+        $s = SiteSetting::firstOrFail();
+        $existing = is_array($s->whatsapp_config) ? $s->whatsapp_config : [];
+        $merged = array_merge($existing, [
+            'enabled' => $v['enabled'] ?? ($existing['enabled'] ?? false),
+            'adminPhone' => $adminPhoneNormalized !== '' ? $adminPhoneNormalized : ($existing['adminPhone'] ?? ''),
+            'sendCustomerUpdates' => $v['sendCustomerUpdates'] ?? ($existing['sendCustomerUpdates'] ?? true),
+            'templateLanguage' => trim((string) ($v['templateLanguage'] ?? ($existing['templateLanguage'] ?? 'en'))) ?: 'en',
+            'adminOrderTemplate' => trim((string) ($v['adminOrderTemplate'] ?? ($existing['adminOrderTemplate'] ?? ''))),
+            'customerStatusTemplate' => trim((string) ($v['customerStatusTemplate'] ?? ($existing['customerStatusTemplate'] ?? ''))),
+        ]);
+
+        $s->update(['whatsapp_config' => $merged]);
+        $this->logActivity($request, 'WhatsApp Settings Updated', 'Updated non-secret WhatsApp routing and templates.');
+
+        return $this->whatsappConfig();
+    }
+
+    public function whatsappLogs(Request $request): JsonResponse
+    {
+        $limit = max(1, min(100, (int) $request->query('limit', 40)));
+        $rows = WhatsAppMessageLog::orderByDesc('id')->limit($limit)->get();
+
+        return response()->json([
+            'data' => $rows->map(fn (WhatsAppMessageLog $l) => $l->toApiArray())->values(),
+        ]);
+    }
+
     public function mediaUpload(Request $request): JsonResponse
     {
         $request->validate([
-            'file' => ['required', 'file', 'max:30720'],
-            'folder' => ['nullable', 'string', 'in:banners,products,categories,brand,uploads'],
+            'folder' => ['nullable', 'string', 'in:banners,products,categories,brand,certificates,doctor,botanicals,uploads'],
             'target' => ['nullable', 'string', 'in:desktop,mobile,poster'],
+            'placement' => ['nullable', 'string', 'in:banner_1,banner_2'],
+            'targetWidth' => ['nullable', 'numeric', 'min:50', 'max:10000'],
+            'targetHeight' => ['nullable', 'numeric', 'min:50', 'max:10000'],
         ]);
 
-        /** @var UploadedFile $file */
+        // Inspect uploaded file error codes directly before Laravel's generic 'file' validation rule
+        // so clients receive the exact PHP/server reason instead of "The file failed to upload."
         $file = $request->file('file');
+        if (! $file instanceof UploadedFile) {
+            $rawErr = $_FILES['file']['error'] ?? null;
+            if (is_int($rawErr) && $rawErr !== UPLOAD_ERR_OK) {
+                throw ValidationException::withMessages(['file' => [$this->describeUploadErrorCode($rawErr)]]);
+            }
+
+            throw ValidationException::withMessages([
+                'file' => ['No file was received by the upload endpoint. Please select an image, PDF, or video file and retry.'],
+            ]);
+        }
+
+        if (! $file->isValid()) {
+            throw ValidationException::withMessages(['file' => [$this->describeUploadErrorCode($file->getError())]]);
+        }
+
         $folder = (string) $request->input('folder', 'uploads');
         $target = $request->input('target');
+        $placement = (string) ($request->input('placement') ?: 'banner_1');
 
         $mime = strtolower((string) $file->getMimeType());
-        $isVideo = str_starts_with($mime, 'video/') || in_array(strtolower($file->getClientOriginalExtension()), ['mp4', 'webm', 'mov'], true);
+        $ext = strtolower($file->getClientOriginalExtension());
+        $isVideo = str_starts_with($mime, 'video/') || in_array($ext, ['mp4', 'webm', 'mov'], true);
+        $isPdf = $mime === 'application/pdf' || $ext === 'pdf';
+
+        $targetWidth = $request->input('targetWidth') !== null ? (int) round((float) $request->input('targetWidth')) : null;
+        $targetHeight = $request->input('targetHeight') !== null ? (int) round((float) $request->input('targetHeight')) : null;
 
         if ($isVideo) {
             $meta = $this->validateSafeVideoUpload($file);
             $warning = null;
+        } elseif ($isPdf) {
+            $meta = $this->validateSafePdfUpload($file, 'file');
+            $warning = null;
         } else {
-            $meta = $this->validateSafeImageUpload($file, 'file');
-            $warning = $this->buildBannerDimensionWarning($meta['width'], $meta['height'], $target);
+            $maxMb = ($folder === 'products' && in_array($target, ['desktop', 'mobile'], true)) ? 5 : 10;
+            $meta = $this->validateSafeImageUpload($file, 'file', $maxMb);
+            $warning = $this->buildBannerDimensionWarning(
+                $meta['width'],
+                $meta['height'],
+                $target,
+                $targetWidth,
+                $targetHeight,
+                $folder === 'banners',
+            );
         }
 
-        $safeFolder = in_array($folder, ['banners', 'products', 'categories', 'brand', 'uploads'], true) ? $folder : 'uploads';
-        $path = Storage::disk('public')->putFile($safeFolder, $file);
+        $safeFolder = in_array($folder, ['banners', 'products', 'categories', 'brand', 'certificates', 'doctor', 'botanicals', 'uploads'], true) ? $folder : 'uploads';
+
+        try {
+            $disk = Storage::disk('public');
+            if (! $disk->exists($safeFolder)) {
+                $disk->makeDirectory($safeFolder);
+            }
+            $folderAbs = $disk->path($safeFolder);
+            if (! is_dir($folderAbs) || ! is_writable($folderAbs)) {
+                Log::error('Upload destination directory is not writable.', ['path' => $folderAbs]);
+
+                return response()->json([
+                    'message' => "Server storage folder \"storage/app/public/{$safeFolder}\" is not writable. Please check directory permissions.",
+                ], 500);
+            }
+
+            $path = $disk->putFile($safeFolder, $file);
+            if (! is_string($path) || $path === '') {
+                Log::error('Storage::putFile returned empty path.', ['folder' => $safeFolder, 'original' => $file->getClientOriginalName()]);
+
+                return response()->json([
+                    'message' => 'Failed to save uploaded file to public storage disk. Please verify free disk space and permissions.',
+                ], 500);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Media upload failed during storage write.', [
+                'folder' => $safeFolder,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'message' => 'Failed to store uploaded file: '.$e->getMessage(),
+            ], 500);
+        }
+
         $url = Banner::resolveMediaUrl($path);
 
         return response()->json([
@@ -977,43 +1836,65 @@ class AdminController extends Controller
         return null;
     }
 
-    private function validateSafeImageUpload(UploadedFile $file, string $field = 'file'): array
+    private function describeUploadErrorCode(int $errorCode): string
+    {
+        $maxUpload = ini_get('upload_max_filesize') ?: 'unknown';
+        $maxPost = ini_get('post_max_size') ?: 'unknown';
+
+        return match ($errorCode) {
+            UPLOAD_ERR_INI_SIZE => "Upload failed: file exceeds the PHP server upload_max_filesize limit ({$maxUpload}).",
+            UPLOAD_ERR_FORM_SIZE => "Upload failed: file exceeds the form size limit (post_max_size={$maxPost}).",
+            UPLOAD_ERR_PARTIAL => 'Upload failed: the file was only partially uploaded. Check your connection and retry.',
+            UPLOAD_ERR_NO_FILE => 'Upload failed: no file was selected or received.',
+            UPLOAD_ERR_NO_TMP_DIR => 'Server upload failed: temporary upload folder (upload_tmp_dir) is missing on the server.',
+            UPLOAD_ERR_CANT_WRITE => 'Server upload failed: could not write uploaded file to temporary disk storage.',
+            UPLOAD_ERR_EXTENSION => 'Server upload failed: a PHP extension blocked the file upload.',
+            default => "Upload failed with PHP error code {$errorCode}.",
+        };
+    }
+
+    private function validateSafeImageUpload(UploadedFile $file, string $field = 'file', int $maxMb = 10): array
     {
         if (! $file->isValid()) {
-            throw ValidationException::withMessages([$field => ['Uploaded image file is corrupt or incomplete.']]);
+            throw ValidationException::withMessages([$field => [$this->describeUploadErrorCode($file->getError())]]);
         }
 
-        if ($file->getSize() > 10 * 1024 * 1024) {
-            throw ValidationException::withMessages([$field => ['Image file size must not exceed 10 MB.']]);
+        if ($file->getSize() > $maxMb * 1024 * 1024) {
+            throw ValidationException::withMessages([$field => ["Image file size must not exceed {$maxMb} MB."]]);
         }
 
         $ext = strtolower($file->getClientOriginalExtension());
         if (! in_array($ext, ['jpg', 'jpeg', 'png', 'webp'], true)) {
-            throw ValidationException::withMessages([$field => ['Only JPEG, JPG, PNG, and WebP images are accepted.']]);
+            throw ValidationException::withMessages([$field => ['Only PNG, JPG, JPEG, and WebP images are accepted.']]);
         }
 
         $realPath = $file->getRealPath();
-        $head = $realPath ? (string) @file_get_contents($realPath, false, null, 0, 4096) : '';
-        $lowerHead = strtolower($head);
+        $head = $realPath ? (string) @file_get_contents($realPath, false, null, 0, 512) : '';
+        $trimmedHead = strtolower(ltrim($head));
         if (
-            str_contains($lowerHead, '<?php') ||
-            str_contains($lowerHead, '<?=') ||
-            str_contains($lowerHead, '<script') ||
-            str_contains($lowerHead, '<html') ||
-            str_contains($lowerHead, '<!doctype') ||
-            str_contains($lowerHead, '<svg') ||
+            str_starts_with($trimmedHead, '<?php') ||
+            str_starts_with($trimmedHead, '<?=') ||
+            str_starts_with($trimmedHead, '<script') ||
+            str_starts_with($trimmedHead, '<html') ||
+            str_starts_with($trimmedHead, '<!doctype') ||
+            str_starts_with($trimmedHead, '<svg') ||
             str_starts_with($head, "\x7fELF") ||
             str_starts_with($head, 'MZ')
         ) {
-            throw ValidationException::withMessages([$field => ['Unsafe executable, HTML, PHP, or script content rejected.']]);
+            throw ValidationException::withMessages([$field => ['Unsafe executable, HTML, PHP, SVG, or script content rejected.']]);
         }
 
         $info = $realPath ? @getimagesize($realPath) : false;
         if (! is_array($info) || empty($info[0]) || empty($info[1]) || ! in_array($info[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)) {
-            throw ValidationException::withMessages([$field => ['File failed image header & dimension verification. Please upload a valid JPEG, PNG, or WebP file.']]);
+            throw ValidationException::withMessages([$field => ['File failed image header & dimension verification. Please upload a valid PNG, JPEG, or WebP file.']]);
         }
 
         $mime = strtolower((string) ($info['mime'] ?? $file->getMimeType()));
+        if ($mime === 'image/x-png') {
+            $mime = 'image/png';
+        } elseif ($mime === 'image/pjpeg') {
+            $mime = 'image/jpeg';
+        }
         if (! in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
             throw ValidationException::withMessages([$field => ["Unsupported image MIME type ({$mime})."]]);
         }
@@ -1026,10 +1907,43 @@ class AdminController extends Controller
         ];
     }
 
+    private function validateSafePdfUpload(UploadedFile $file, string $field = 'file'): array
+    {
+        if (! $file->isValid()) {
+            throw ValidationException::withMessages([$field => [$this->describeUploadErrorCode($file->getError())]]);
+        }
+
+        if ($file->getSize() > 10 * 1024 * 1024) {
+            throw ValidationException::withMessages([$field => ['PDF file size must not exceed 10 MB.']]);
+        }
+
+        $ext = strtolower($file->getClientOriginalExtension());
+        $mime = strtolower((string) $file->getMimeType());
+        if ($ext !== 'pdf' || ! in_array($mime, ['application/pdf', 'application/x-pdf', 'application/octet-stream'], true)) {
+            throw ValidationException::withMessages([$field => ['Only valid PDF documents up to 10 MB are accepted.']]);
+        }
+
+        $realPath = $file->getRealPath();
+        $head = $realPath ? (string) @file_get_contents($realPath, false, null, 0, 1024) : '';
+        if (! str_starts_with($head, '%PDF-')) {
+            throw ValidationException::withMessages([$field => ['Uploaded file failed PDF signature verification.']]);
+        }
+
+        $lowerHead = strtolower($head);
+        if (str_contains($lowerHead, '<?php') || str_contains($lowerHead, '<script')) {
+            throw ValidationException::withMessages([$field => ['Unsafe script content rejected from PDF upload.']]);
+        }
+
+        return [
+            'mime' => 'application/pdf',
+            'sizeBytes' => (int) $file->getSize(),
+        ];
+    }
+
     private function validateSafeVideoUpload(UploadedFile $file, string $field = 'file'): array
     {
         if (! $file->isValid()) {
-            throw ValidationException::withMessages([$field => ['Uploaded video file is corrupt or incomplete.']]);
+            throw ValidationException::withMessages([$field => [$this->describeUploadErrorCode($file->getError())]]);
         }
 
         if ($file->getSize() > 30 * 1024 * 1024) {
@@ -1048,37 +1962,91 @@ class AdminController extends Controller
         ];
     }
 
-    private function buildBannerDimensionWarning(int $width, int $height, ?string $target): ?string
+    private function resolveOptionalStoredPath(mixed $value, string $fieldName): ?string
     {
+        $raw = trim((string) ($value ?? ''));
+        if ($raw === '') {
+            return null;
+        }
+
+        return Banner::normalizeStoredPath($raw, $fieldName);
+    }
+
+    private function hasProductCardKey(array $data, string ...$keys): bool
+    {
+        foreach ($keys as $key) {
+            if (array_key_exists($key, $data)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function resolveProductCardInput(array $data, string ...$keys): ?string
+    {
+        foreach ($keys as $key) {
+            if (array_key_exists($key, $data)) {
+                return $this->resolveOptionalStoredPath($data[$key], $key);
+            }
+        }
+
+        return null;
+    }
+
+    private function buildBannerDimensionWarning(
+        int $width,
+        int $height,
+        ?string $target,
+        ?int $targetWidth = null,
+        ?int $targetHeight = null,
+        bool $strictBannerOrientation = true
+    ): ?string {
         if ($target === null || $height <= 0 || $width <= 0) {
             return null;
         }
 
         $ratio = $width / $height;
-        if ($target === 'desktop') {
-            if ($width < 800 || $height < 350) {
-                return "Desktop image is {$width}×{$height}px, which is smaller than the recommended 1472×640px resolution and may appear soft on large screens.";
-            }
-            if ($ratio < 1.35 || $ratio > 3.40) {
+
+        // When frontend passes live-detected container dimensions, compare strictly against them (zero hardcoding).
+        if ($targetWidth !== null && $targetHeight !== null && $targetWidth > 0 && $targetHeight > 0) {
+            $expectedRatio = $targetWidth / $targetHeight;
+            $diff = abs($ratio - $expectedRatio) / $expectedRatio;
+            if ($width < ($targetWidth * 0.55) || $height < ($targetHeight * 0.55)) {
                 return sprintf(
-                    'Desktop image is %d×%dpx (aspect %.2f:1). Recommended desktop ratio is 1472×640px (2.30:1); edges will be cropped cleanly with object-fit: cover.',
+                    'Uploaded image is %d×%d px (aspect %.2f:1), below detected container target %d×%d px (%.2f:1).',
                     $width,
                     $height,
-                    $ratio
+                    $ratio,
+                    $targetWidth,
+                    $targetHeight,
+                    $expectedRatio
                 );
             }
-        } elseif ($target === 'mobile') {
-            if ($width < 400 || $height < 420) {
-                return "Mobile image is {$width}×{$height}px, which is smaller than the recommended 750×800px size.";
-            }
-            if ($ratio < 0.50 || $ratio > 1.45) {
+            if ($diff > 0.14) {
                 return sprintf(
-                    'Mobile image is %d×%dpx (aspect %.2f:1). Recommended mobile portrait size is 750×800px (0.94:1); edges will be cropped cleanly with object-fit: cover.',
+                    'Aspect ratio mismatch: uploaded image is %d×%d px (%.2f:1), while the detected %s container is %d×%d px (%.2f:1).',
                     $width,
                     $height,
-                    $ratio
+                    $ratio,
+                    $target,
+                    $targetWidth,
+                    $targetHeight,
+                    $expectedRatio
                 );
             }
+
+            return null;
+        }
+
+        // Generic orientation guard only when direct API upload for banners omits detected container dimensions
+        if ($strictBannerOrientation && ($target === 'desktop' || $target === 'poster') && $ratio < 1.35) {
+            return sprintf(
+                'Desktop image is %d×%d px (aspect %.2f:1), which is too narrow/square for a widescreen desktop banner container.',
+                $width,
+                $height,
+                $ratio
+            );
         }
 
         return null;
@@ -1099,6 +2067,8 @@ class AdminController extends Controller
                 ->where(function ($q) use ($normalized, $withPrefix) {
                     $q->whereIn('desktop_image', [$normalized, $withPrefix])
                         ->orWhereIn('mobile_image', [$normalized, $withPrefix])
+                        ->orWhereIn('desktop_backup_image', [$normalized, $withPrefix])
+                        ->orWhereIn('mobile_backup_image', [$normalized, $withPrefix])
                         ->orWhereIn('poster_image', [$normalized, $withPrefix])
                         ->orWhereIn('video_url', [$normalized, $withPrefix]);
                 })
@@ -1109,7 +2079,45 @@ class AdminController extends Controller
                 ->orWhereIn('thumbnail_path', [$normalized, $withPrefix])
                 ->exists();
 
-            if (! $stillInBanners && ! $stillInReviews) {
+            $stillInCertificates = Certificate::query()
+                ->whereIn('image_path', [$normalized, $withPrefix])
+                ->orWhereIn('pdf_path', [$normalized, $withPrefix])
+                ->exists();
+
+            $stillInDoctor = DoctorProfile::query()
+                ->whereIn('photo_path', [$normalized, $withPrefix])
+                ->exists();
+
+            $stillInProducts = Product::query()
+                ->where(function ($q) use ($normalized, $withPrefix) {
+                    $q->whereIn('desktop_card_image', [$normalized, $withPrefix])
+                        ->orWhereIn('mobile_card_image', [$normalized, $withPrefix])
+                        ->orWhereIn('certificate_file_path', [$normalized, $withPrefix])
+                        ->orWhereIn('video_url', [$normalized, $withPrefix]);
+                })
+                ->exists();
+
+            if (! $stillInProducts) {
+                $stillInProducts = Product::query()
+                    ->get(['images', 'media_items'])
+                    ->contains(function (Product $p) use ($normalized, $withPrefix): bool {
+                        foreach ((array) ($p->images ?? []) as $img) {
+                            if ($img === $normalized || $img === $withPrefix) {
+                                return true;
+                            }
+                        }
+                        foreach ((array) ($p->media_items ?? []) as $item) {
+                            $url = is_array($item) ? (string) ($item['url'] ?? '') : '';
+                            if ($url === $normalized || $url === $withPrefix) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    });
+            }
+
+            if (! $stillInBanners && ! $stillInReviews && ! $stillInCertificates && ! $stillInDoctor && ! $stillInProducts) {
                 Storage::disk('public')->delete($normalized);
             }
         }

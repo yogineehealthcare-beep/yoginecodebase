@@ -1,8 +1,8 @@
 import React from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
-  ChevronLeft, ChevronRight, ExternalLink, FileText, Image as ImageIcon,
-  Layers, LayoutDashboard, LogOut, MessageSquare, Package, Settings, ShoppingBag, Ticket, Users,
+  Award, ChevronLeft, ChevronRight, ExternalLink, FileText, Image as ImageIcon,
+  Layers, LayoutDashboard, Leaf, LogOut, MessageSquare, Package, Settings, ShoppingBag, Stethoscope, Ticket, Truck, Users,
 } from 'lucide-react';
 import { cn } from '../../utils';
 import { Logo } from '../common';
@@ -12,8 +12,12 @@ const navItems = [
   { to: '/admin/products', label: 'Products', icon: Package },
   { to: '/admin/categories', label: 'Categories', icon: Layers },
   { to: '/admin/orders', label: 'Orders', icon: ShoppingBag },
+  { to: '/admin/shipping', label: 'DTDC Shipping', icon: Truck },
   { to: '/admin/coupons', label: 'Coupons', icon: Ticket },
   { to: '/admin/banners', label: 'Banners', icon: ImageIcon },
+  { to: '/admin/doctor', label: 'Doctor Profile', icon: Stethoscope },
+  { to: '/admin/botanicals', label: 'Potent Botanicals', icon: Leaf },
+  { to: '/admin/certificates', label: 'Certificates', icon: Award },
   { to: '/admin/reviews', label: 'Reviews', icon: MessageSquare },
   { to: '/admin/content', label: 'Content & FAQ', icon: FileText },
   { to: '/admin/customers', label: 'Customers', icon: Users },

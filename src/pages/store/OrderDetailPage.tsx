@@ -2,25 +2,31 @@ import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Check, Clock, Info, RotateCcw, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Clock, CreditCard, Info, RefreshCw, RotateCcw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { ProductVisual } from '../../components/product';
 import { Badge, Button, EmptyState, Modal, Skeleton, StatusBadge, Textarea } from '../../components/ui';
 import { useOrder } from '../../hooks';
-import { getOrderService } from '../../services';
+import { getOrderService, getPaymentService } from '../../services';
+import { useAuthStore } from '../../stores';
+import { openRazorpayCheckout } from '../../utils/razorpayCheckout';
 import {
   canCustomerCancelOrder, canCustomerRequestReturn, cn, formatDateTime, formatPrice,
-  FULFILLMENT_FLOW, FULFILLMENT_LABELS, PAYMENT_STATUS_LABELS, REFUND_STATUS_LABELS,
+  FULFILLMENT_FLOW, FULFILLMENT_LABELS, getOrderPaymentLabel, normalizeFulfillmentStatus,
+  REFUND_STATUS_LABELS,
 } from '../../utils';
 
 export const OrderDetailPage: React.FC = () => {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
+  const { customer } = useAuthStore();
   const { data: order, isLoading } = useOrder(id);
 
   const [actionModal, setActionModal] = useState<'cancel' | 'return' | null>(null);
   const [reason, setReason] = useState('');
+  const [reasonError, setReasonError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [retryingPayment, setRetryingPayment] = useState(false);
 
   if (isLoading) {
     return (
@@ -39,22 +45,103 @@ export const OrderDetailPage: React.FC = () => {
     );
   }
 
-  const currentFlowIndex = FULFILLMENT_FLOW.indexOf(order.fulfillmentStatus);
+  const normalizedStatus = normalizeFulfillmentStatus(order.fulfillmentStatus);
+  const currentFlowIndex = FULFILLMENT_FLOW.indexOf(normalizedStatus);
   const isSpecialState =
-    order.fulfillmentStatus === 'cancelled' ||
-    order.fulfillmentStatus === 'return_requested' ||
-    order.fulfillmentStatus === 'returned';
+    normalizedStatus === 'declined' ||
+    normalizedStatus === 'cancelled' ||
+    normalizedStatus === 'return_requested' ||
+    normalizedStatus === 'returned';
+  const latestUpdateTimestamp =
+    order.statusHistory.length > 0
+      ? order.statusHistory[order.statusHistory.length - 1].timestamp
+      : order.updatedAt;
+
+  const canRetryPayment =
+    order.paymentMethod === 'razorpay' &&
+    (order.paymentStatus === 'pending' || order.paymentStatus === 'failed') &&
+    order.fulfillmentStatus !== 'cancelled';
+
+  const handleRetryPayment = async () => {
+    if (retryingPayment || !canRetryPayment) return;
+    setRetryingPayment(true);
+    const paymentService = getPaymentService();
+    try {
+      const rzpOrder = await paymentService.createRazorpayOrder(order.id);
+      const outcome = await openRazorpayCheckout({
+        orderConfig: rzpOrder,
+        customerFallback: {
+          name: order.shippingAddress.name,
+          email: order.shippingAddress.email || customer?.email,
+          contact: order.shippingAddress.phone,
+        },
+        onPaymentFailed: (details) => {
+          void paymentService
+            .recordPaymentFailure({
+              orderId: order.id,
+              razorpay_order_id: details.razorpay_order_id ?? rzpOrder.razorpayOrderId,
+              razorpay_payment_id: details.razorpay_payment_id,
+              reason: details.description ?? details.reason ?? 'Payment failed at Razorpay.',
+              code: details.code,
+              source: details.source ?? 'order_detail_retry',
+            })
+            .catch(() => {});
+        },
+      });
+
+      if (outcome.outcome === 'captured') {
+        await paymentService.verifyPayment({
+          orderId: order.id,
+          razorpay_order_id: outcome.response.razorpay_order_id,
+          razorpay_payment_id: outcome.response.razorpay_payment_id,
+          razorpay_signature: outcome.response.razorpay_signature,
+        });
+        toast.success('Payment verified successfully!');
+      } else if (outcome.outcome === 'failed') {
+        const failMsg =
+          outcome.error.description ?? outcome.error.reason ?? 'Payment failed at Razorpay.';
+        await paymentService.recordPaymentFailure({
+          orderId: order.id,
+          razorpay_order_id: outcome.error.razorpay_order_id ?? rzpOrder.razorpayOrderId,
+          razorpay_payment_id: outcome.error.razorpay_payment_id,
+          reason: failMsg,
+          code: outcome.error.code,
+          source: outcome.error.source ?? 'order_detail_retry',
+        });
+        toast.error(failMsg);
+      } else {
+        toast('Checkout closed before payment completed.', { icon: '⚠️' });
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['order', id] });
+      await queryClient.invalidateQueries({ queryKey: ['orders', 'mine'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to process Razorpay retry.');
+    } finally {
+      setRetryingPayment(false);
+    }
+  };
 
   const handleAction = async () => {
     if (!actionModal) return;
+    const trimmed = reason.trim();
+    if (actionModal === 'cancel' && trimmed.length < 3) {
+      setReasonError('Please enter a cancellation reason (minimum 3 characters).');
+      return;
+    }
+    if (actionModal === 'return' && trimmed.length < 3) {
+      setReasonError('Please enter a return reason (minimum 3 characters).');
+      return;
+    }
+    setReasonError('');
     setSubmitting(true);
     try {
       const svc = getOrderService();
       if (actionModal === 'cancel') {
-        await svc.requestCancellation(order.id, reason);
-        toast.success('Order cancelled');
+        await svc.requestCancellation(order.id, trimmed);
+        toast.success('Cancellation request submitted for admin review');
       } else {
-        await svc.requestReturn(order.id, reason);
+        await svc.requestReturn(order.id, trimmed);
         toast.success('Return request submitted');
       }
       await queryClient.invalidateQueries({ queryKey: ['order', id] });
@@ -91,14 +178,14 @@ export const OrderDetailPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {canCustomerCancelOrder(order.fulfillmentStatus) && (
+          {canRetryPayment && (
             <Button
-              variant="outline"
               size="sm"
-              leftIcon={<XCircle className="h-4 w-4 text-error" />}
-              onClick={() => setActionModal('cancel')}
+              loading={retryingPayment}
+              leftIcon={<RefreshCw className="h-4 w-4" />}
+              onClick={() => void handleRetryPayment()}
             >
-              Cancel Order
+              {order.paymentStatus === 'failed' ? 'Retry Payment' : 'Pay Now'}
             </Button>
           )}
           {canCustomerRequestReturn(order.fulfillmentStatus) && (
@@ -106,7 +193,11 @@ export const OrderDetailPage: React.FC = () => {
               variant="outline"
               size="sm"
               leftIcon={<RotateCcw className="h-4 w-4" />}
-              onClick={() => setActionModal('return')}
+              onClick={() => {
+                setReason('');
+                setReasonError('');
+                setActionModal('return');
+              }}
             >
               Request Return
             </Button>
@@ -117,26 +208,47 @@ export const OrderDetailPage: React.FC = () => {
       {/* Manual Tracking Timeline */}
       <div className="bg-white border border-border rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h2 className="text-lg font-bold text-text-primary font-sans">Order Tracking Progress</h2>
+          <div>
+            <h2 className="text-lg font-bold text-text-primary font-sans">Order Tracking Progress</h2>
+            <p className="text-xs text-text-secondary mt-0.5">
+              Current Status: <strong className="text-text-primary">{FULFILLMENT_LABELS[normalizedStatus]}</strong>
+              {' · '}Updated {formatDateTime(latestUpdateTimestamp)}
+            </p>
+          </div>
           <span className="inline-flex items-center gap-1.5 text-xs text-primary bg-cream px-3 py-1 rounded-full border border-border">
             <Info className="h-3.5 w-3.5 shrink-0" />
-            Manually updated by Yoginee Healthcare (Not live GPS)
+            Manually updated by Yoginee Healthcare (Not live DTDC GPS)
           </span>
         </div>
+
+        {order.estimatedDelivery && (
+          <div className="rounded-xl bg-[#f7f4ec] border border-[#e3dac6] px-4 py-2.5 text-xs sm:text-sm text-text-primary flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Estimated Delivery:</strong> {order.estimatedDelivery}{' '}
+              <span className="text-text-secondary">(estimated duration, not a guaranteed delivery date)</span>
+            </span>
+            {order.shippingTariffLabel && (
+              <span className="text-xs text-primary font-medium">
+                DTDC {order.shippingTariffLabel}
+              </span>
+            )}
+          </div>
+        )}
 
         {isSpecialState ? (
           <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex items-center gap-3 text-sm text-amber-900">
             <AlertCircle className="h-5 w-5 shrink-0" />
             <div>
               <p className="font-semibold">
-                Current Fulfillment Status: {FULFILLMENT_LABELS[order.fulfillmentStatus]}
+                Current Fulfillment Status: {FULFILLMENT_LABELS[normalizedStatus]}
               </p>
+              {order.declineReason && <p className="text-xs mt-0.5">Reason: {order.declineReason}</p>}
               {order.refundNote && <p className="text-xs mt-0.5">Note: {order.refundNote}</p>}
             </div>
           </div>
         ) : (
           <div className="relative pt-2 pb-4 overflow-x-auto">
-            <div className="min-w-[540px] flex items-start justify-between relative">
+            <div className="min-w-[660px] flex items-start justify-between relative">
               {/* Background Line */}
               <div className="absolute top-4 left-6 right-6 h-1 bg-gray-200 rounded-full" />
               {/* Animated Progress Line */}
@@ -245,14 +357,52 @@ export const OrderDetailPage: React.FC = () => {
               variant={
                 order.paymentStatus === 'paid'
                   ? 'success'
-                  : order.paymentStatus === 'refunded'
-                    ? 'info'
-                    : 'warning'
+                  : order.paymentStatus === 'failed'
+                    ? 'error'
+                    : order.paymentStatus === 'refunded'
+                      ? 'info'
+                      : 'warning'
               }
             >
-              {PAYMENT_STATUS_LABELS[order.paymentStatus]}
+              {getOrderPaymentLabel(order)}
             </Badge>
           </div>
+          {order.paymentMode && (
+            <div className="flex justify-between">
+              <span className="text-text-secondary">Gateway Mode</span>
+              <span className="font-medium uppercase">{order.paymentMode}</span>
+            </div>
+          )}
+          {order.razorpayOrderId && (
+            <div className="flex justify-between gap-2">
+              <span className="text-text-secondary">Razorpay Order ID</span>
+              <span className="font-mono text-xs break-all text-right">{order.razorpayOrderId}</span>
+            </div>
+          )}
+          {order.razorpayPaymentId && (
+            <div className="flex justify-between gap-2">
+              <span className="text-text-secondary">Razorpay Payment ID</span>
+              <span className="font-mono text-xs break-all text-right">{order.razorpayPaymentId}</span>
+            </div>
+          )}
+          {order.paymentFailureReason && order.paymentStatus !== 'paid' && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800">
+              {order.paymentFailureReason}
+            </div>
+          )}
+          {canRetryPayment && (
+            <div className="pt-2">
+              <Button
+                size="sm"
+                fullWidth
+                loading={retryingPayment}
+                leftIcon={<CreditCard className="h-4 w-4" />}
+                onClick={() => void handleRetryPayment()}
+              >
+                {order.paymentStatus === 'failed' ? 'Retry Razorpay Payment' : 'Pay Now with Razorpay'}
+              </Button>
+            </div>
+          )}
           <div className="flex justify-between">
             <span className="text-text-secondary">Refund Status</span>
             <span className="font-medium">
@@ -312,23 +462,92 @@ export const OrderDetailPage: React.FC = () => {
             <span>{formatPrice(order.totalPaise)}</span>
           </div>
         </div>
+
+        {order.cancellationRequest && (
+          <div className="mt-6 pt-4 border-t border-border space-y-1.5 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-text-primary">Order Cancellation Request</span>
+              <Badge
+                size="sm"
+                variant={
+                  order.cancellationRequest.status === 'approved'
+                    ? 'error'
+                    : order.cancellationRequest.status === 'rejected'
+                      ? 'info'
+                      : 'warning'
+                }
+              >
+                {order.cancellationRequest.statusLabel}
+              </Badge>
+            </div>
+            <p className="text-xs text-text-secondary">
+              Reason: {order.cancellationRequest.reason} (Submitted{' '}
+              {formatDateTime(order.cancellationRequest.requestedAt)})
+            </p>
+            {order.cancellationRequest.adminResponse && (
+              <p className="text-xs text-text-primary">
+                Admin Response: {order.cancellationRequest.adminResponse}
+              </p>
+            )}
+          </div>
+        )}
+
+        {canCustomerCancelOrder(order.fulfillmentStatus) &&
+          order.cancellationRequest?.status !== 'requested' &&
+          order.cancellationRequest?.status !== 'approved' && (
+            <div className="mt-6 pt-3 border-t border-border/60 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setReason('');
+                  setReasonError('');
+                  setActionModal('cancel');
+                }}
+                className="text-xs text-text-secondary hover:text-text-primary underline underline-offset-2 cursor-pointer"
+              >
+                Request Order Cancellation
+              </button>
+            </div>
+          )}
       </div>
 
       {/* Cancel / Return Modal */}
       <Modal
         isOpen={actionModal !== null}
-        onClose={() => setActionModal(null)}
-        title={actionModal === 'cancel' ? 'Cancel Order' : 'Request Return & Refund'}
+        onClose={() => {
+          setActionModal(null);
+          setReasonError('');
+        }}
+        title={actionModal === 'cancel' ? 'Request Order Cancellation' : 'Request Return & Refund'}
       >
         <div className="space-y-4">
+          {actionModal === 'cancel' && (
+            <p className="text-xs text-text-secondary">
+              Submitting this form sends a cancellation request for admin review. Your order remains active unless approved.
+            </p>
+          )}
           <Textarea
-            label="Reason (optional)"
-            placeholder="Share a brief reason..."
+            label={actionModal === 'cancel' ? 'Reason for cancellation *' : 'Reason *'}
+            placeholder={
+              actionModal === 'cancel'
+                ? 'Please explain why you want to cancel this order...'
+                : 'Share a brief reason...'
+            }
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            error={reasonError}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (reasonError) setReasonError('');
+            }}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setActionModal(null)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setActionModal(null);
+                setReasonError('');
+              }}
+            >
               Close
             </Button>
             <Button
@@ -336,7 +555,7 @@ export const OrderDetailPage: React.FC = () => {
               loading={submitting}
               onClick={() => void handleAction()}
             >
-              {actionModal === 'cancel' ? 'Confirm Cancellation' : 'Submit Return Request'}
+              {actionModal === 'cancel' ? 'Submit Cancellation Request' : 'Submit Return Request'}
             </Button>
           </div>
         </div>

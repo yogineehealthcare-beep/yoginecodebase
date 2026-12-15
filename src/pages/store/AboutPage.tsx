@@ -2,10 +2,42 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Leaf, ShieldCheck, Sparkles } from 'lucide-react';
 import { Button } from '../../components/ui';
-import { useBrandContent } from '../../hooks';
+import { useBrandContent, usePublicSettings } from '../../hooks';
+import {
+  buildBreadcrumbNode,
+  buildOrganizationAndBrandNodes,
+  OFFICIAL_SITE_ORIGIN,
+  OFFICIAL_SITE_URL,
+  toAbsoluteSiteUrl,
+  usePageSeo,
+} from '../../utils/seo';
 
 export const AboutPage: React.FC = () => {
   const { data: brand } = useBrandContent();
+  const { data: settings } = usePublicSettings();
+
+  usePageSeo({
+    title: 'About Yoginee Healthcare & Shri Shailam Ayurvedic Pharmacy',
+    description:
+      'Learn about Yoginee Healthcare and Shri Shailam Ayurvedic Pharmacy, makers of Yoginee Bhringa Hair Oil crafted with traditional Ayurvedic herbs.',
+    canonicalUrl: `${OFFICIAL_SITE_ORIGIN}/about`,
+    ogType: 'website',
+    ogImage: toAbsoluteSiteUrl('/assets/branding/shri-shailam-pharmacy-emblem.png'),
+    structuredDataGraph: [
+      ...buildOrganizationAndBrandNodes(settings),
+      buildBreadcrumbNode([
+        { name: 'Home', itemUrl: OFFICIAL_SITE_URL },
+        { name: 'About', itemUrl: `${OFFICIAL_SITE_ORIGIN}/about` },
+      ]),
+      {
+        '@type': 'AboutPage',
+        url: `${OFFICIAL_SITE_ORIGIN}/about`,
+        name: 'About Yoginee Healthcare',
+        isPartOf: { '@id': `${OFFICIAL_SITE_ORIGIN}/#website` },
+        mainEntity: { '@id': `${OFFICIAL_SITE_ORIGIN}/#organization` },
+      },
+    ],
+  });
 
   return (
     <div>
@@ -54,7 +86,7 @@ export const AboutPage: React.FC = () => {
               Discover daily hair care, skin care, body care, and traditional wellness blends.
             </p>
           </div>
-          <Link to="/products">
+          <Link to="/shop">
             <Button size="lg">Browse Products</Button>
           </Link>
         </div>

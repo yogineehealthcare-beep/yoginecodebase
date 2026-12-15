@@ -1,4 +1,4 @@
-import type { IMediaService } from '../contracts';
+import type { IMediaService, MediaUploadOptions, MediaUploadResult } from '../contracts';
 
 /**
  * Local Demonstration Media Service using IndexedDB.
@@ -31,6 +31,18 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export class MockMediaService implements IMediaService {
+  async uploadDetailed(file: File, options?: MediaUploadOptions): Promise<MediaUploadResult> {
+    options?.onProgress?.(40);
+    const url = await this.upload(file);
+    options?.onProgress?.(100);
+    return {
+      url,
+      path: url,
+      mimeType: file.type,
+      sizeBytes: file.size,
+    };
+  }
+
   async upload(file: File): Promise<string> {
     const dataUrl = await readFileAsDataUrl(file);
     try {

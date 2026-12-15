@@ -6,7 +6,13 @@ import {
   canCustomerCancelOrder, canCustomerRequestReturn, canTransitionOrderStatus,
   delay, generateId, generateOrderNumber, lineTotal,
 } from '../../utils';
-import type { CheckoutValidationResult, IAdminOrderService, IOrderService, OrderFilters } from '../contracts';
+import type {
+  CheckoutPreviewResult,
+  CheckoutValidationResult,
+  IAdminOrderService,
+  IOrderService,
+  OrderFilters,
+} from '../contracts';
 import { logAdminActivity } from './mockActivityLog';
 import { MockCartService } from './mockCartService';
 import { seedCoupons, seedCustomers, seedOrders, seedProducts, seedSettings } from './seedData';
@@ -34,6 +40,71 @@ export class MockOrderService implements IOrderService, IAdminOrderService {
     return all
       .filter((o) => o.customerId === activeCustomer.id)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async previewCheckout(data: {
+    items: { productId: string; variantId?: string | null; quantity: number }[];
+    pinCode?: string;
+    state?: string;
+    city?: string;
+    couponCode?: string;
+    paymentMethod?: 'razorpay' | 'cod';
+  }): Promise<CheckoutPreviewResult> {
+    await delay(100);
+    const products = getStored<Product[]>('products', seedProducts);
+    const settings = getStored<SiteSettings>('settings', seedSettings);
+    const items = data.items.map((line) => {
+      const p = products.find((x) => x.id === line.productId);
+      const v = line.variantId ? p?.variants.find((vx) => vx.id === line.variantId) : undefined;
+      return {
+        productId: line.productId,
+        variantId: line.variantId ?? null,
+        productName: p?.name ?? 'Product',
+        variantName: v?.name ?? null,
+        quantity: line.quantity,
+        pricePaise: v?.pricePaise ?? p?.pricePaise ?? 0,
+        mrpPaise: v?.mrpPaise ?? p?.mrpPaise ?? 0,
+        stock: v?.stock ?? p?.stock ?? 0,
+        image: p?.images[0] ?? '',
+      };
+    });
+    const subtotalPaise = items.reduce((s, i) => s + i.pricePaise * i.quantity, 0);
+    const mrpTotalPaise = items.reduce((s, i) => s + Math.max(i.pricePaise, i.mrpPaise) * i.quantity, 0);
+    const shippingPaise = data.pinCode ? 3000 : 0;
+    const codChargePaise = data.paymentMethod === 'cod' ? settings.codChargePaise : 0;
+    return {
+      valid: items.length > 0,
+      errors: [],
+      items,
+      subtotalPaise,
+      mrpTotalPaise,
+      couponCode: data.couponCode ?? null,
+      couponDiscountPaise: 0,
+      shippingQuote: data.pinCode
+        ? {
+            validPin: true,
+            pinCode: data.pinCode,
+            courierName: 'DTDC B2C Smart Express',
+            tariffCode: 'regional',
+            tariffLabel: 'Regional – Maharashtra',
+            baseShippingPaise: 3000,
+            surchargePaise: 0,
+            taxPaise: 0,
+            shippingPaise: 3000,
+            estimateGroup: 'rest_of_maharashtra',
+            estimatedDelivery: '3–4 days',
+            matchedDistrict: data.city ?? '',
+            matchedState: data.state ?? 'Maharashtra',
+          }
+        : null,
+      shippingPaise,
+      codChargePaise,
+      totalPaise: subtotalPaise + shippingPaise + codChargePaise,
+    };
+  }
+
+  async getAttempts(filters: OrderFilters = {}): Promise<PaginatedResponse<Order>> {
+    return this.getAll(filters);
   }
 
   async getOrderById(id: string): Promise<Order | null> {
@@ -100,7 +171,7 @@ export class MockOrderService implements IOrderService, IAdminOrderService {
         productId: product.id,
         variantId: variant?.id,
         productName: product.name,
-        variantName: variant?.name,
+        variantName: variant?.name?.trim() || undefined,
         quantity: item.quantity,
         pricePaise: unitPrice,
         mrpPaise: unitMrp,
@@ -183,26 +254,40 @@ export class MockOrderService implements IOrderService, IAdminOrderService {
 
   async requestCancellation(orderId: string, reason: string): Promise<Order> {
     await delay(180);
+    const trimmed = reason.trim();
+    if (trimmed.length < 3) {
+      throw new Error('Please enter a valid cancellation reason (at least 3 characters).');
+    }
     const all = loadOrders();
     const idx = all.findIndex((o) => o.id === orderId);
     if (idx === -1) throw new Error('Order not found');
     const order = all[idx];
     if (!canCustomerCancelOrder(order.fulfillmentStatus)) {
-      throw new Error('This order can no longer be cancelled online.');
+      throw new Error('This order can no longer be requested for cancellation.');
+    }
+    if (order.cancellationRequest?.status === 'requested') {
+      throw new Error('A cancellation request is already pending admin review for this order.');
     }
     const now = new Date().toISOString();
     const updated: Order = {
       ...order,
-      fulfillmentStatus: 'cancelled',
-      refundStatus: order.paymentStatus === 'paid' ? 'requested' : order.refundStatus,
-      refundNote: reason,
+      cancellationRequest: {
+        id: `cr-${order.id}`,
+        orderId: order.id,
+        customerId: order.customerId,
+        reason: trimmed,
+        status: 'requested',
+        statusLabel: 'Cancellation Requested',
+        requestedAt: now,
+      },
       statusHistory: [
         ...order.statusHistory,
         {
           fromStatus: order.fulfillmentStatus,
-          toStatus: 'cancelled',
+          toStatus: order.fulfillmentStatus,
           timestamp: now,
-          note: reason ? `Cancelled by customer: ${reason}` : 'Cancelled by customer.',
+          note: `Cancellation Requested: ${trimmed}`,
+          actorType: 'customer',
         },
       ],
       updatedAt: now,
@@ -255,6 +340,13 @@ export class MockOrderService implements IOrderService, IAdminOrderService {
     }
     if (filters.paymentStatus) {
       list = list.filter((o) => o.paymentStatus === filters.paymentStatus);
+    }
+    if (filters.cancellationStatus) {
+      if (filters.cancellationStatus === 'any') {
+        list = list.filter((o) => Boolean(o.cancellationRequest));
+      } else {
+        list = list.filter((o) => o.cancellationRequest?.status === filters.cancellationStatus);
+      }
     }
     if (filters.search) {
       const q = filters.search.trim().toLowerCase();
@@ -373,6 +465,85 @@ export class MockOrderService implements IOrderService, IAdminOrderService {
     all[idx] = updated;
     saveOrders(all);
     logAdminActivity('Refund Status Updated', `Order ${updated.orderNumber} refund: ${status}`);
+    return updated;
+  }
+
+  async approveCancellationRequest(id: string, adminResponse?: string): Promise<Order> {
+    await delay(150);
+    const all = loadOrders();
+    const idx = all.findIndex((o) => o.id === id);
+    if (idx === -1) throw new Error('Order not found');
+    const current = all[idx];
+    if (!current.cancellationRequest || current.cancellationRequest.status !== 'requested') {
+      throw new Error('No pending cancellation request exists for this order.');
+    }
+    const now = new Date().toISOString();
+    const note = adminResponse?.trim() || 'Cancellation approved by store admin.';
+    const updated: Order = {
+      ...current,
+      fulfillmentStatus: 'cancelled',
+      refundStatus:
+        current.paymentStatus === 'paid' && current.refundStatus === 'none'
+          ? 'requested'
+          : current.refundStatus,
+      cancellationRequest: {
+        ...current.cancellationRequest,
+        status: 'approved',
+        statusLabel: 'Approved',
+        adminResponse: note,
+        reviewedAt: now,
+      },
+      statusHistory: [
+        ...current.statusHistory,
+        {
+          fromStatus: current.fulfillmentStatus,
+          toStatus: 'cancelled',
+          timestamp: now,
+          note: `Cancellation request approved: ${note}`,
+          actorType: 'admin_dashboard',
+        },
+      ],
+      updatedAt: now,
+    };
+    all[idx] = updated;
+    saveOrders(all);
+    return updated;
+  }
+
+  async rejectCancellationRequest(id: string, adminResponse?: string): Promise<Order> {
+    await delay(150);
+    const all = loadOrders();
+    const idx = all.findIndex((o) => o.id === id);
+    if (idx === -1) throw new Error('Order not found');
+    const current = all[idx];
+    if (!current.cancellationRequest || current.cancellationRequest.status !== 'requested') {
+      throw new Error('No pending cancellation request exists for this order.');
+    }
+    const now = new Date().toISOString();
+    const note = adminResponse?.trim() || 'Cancellation request declined; order remains active.';
+    const updated: Order = {
+      ...current,
+      cancellationRequest: {
+        ...current.cancellationRequest,
+        status: 'rejected',
+        statusLabel: 'Rejected',
+        adminResponse: note,
+        reviewedAt: now,
+      },
+      statusHistory: [
+        ...current.statusHistory,
+        {
+          fromStatus: current.fulfillmentStatus,
+          toStatus: current.fulfillmentStatus,
+          timestamp: now,
+          note: `Cancellation request rejected: ${note}`,
+          actorType: 'admin_dashboard',
+        },
+      ],
+      updatedAt: now,
+    };
+    all[idx] = updated;
+    saveOrders(all);
     return updated;
   }
 }

@@ -20,8 +20,8 @@
   --color-info: #2563EB;
   --color-bg-page: #F5F6F3;
 
-  --font-heading: 'Playfair Display', Georgia, serif;
-  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-heading: 'Times New Roman', Times, serif;
+  --font-sans: 'Poppins', system-ui, -apple-system, sans-serif;
 }
 
 @layer base {

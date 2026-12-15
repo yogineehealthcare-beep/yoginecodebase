@@ -43,4 +43,27 @@ return [
         'admin_email' => env('ADMIN_GOOGLE_EMAIL'),
     ],
 
+    'razorpay' => [
+        'mode' => env('RAZORPAY_MODE', 'test'),
+        'key_id' => (string) env('RAZORPAY_KEY_ID', ''),
+        'key_secret' => (string) env('RAZORPAY_KEY_SECRET', ''),
+        'webhook_secret' => (string) env('RAZORPAY_WEBHOOK_SECRET', ''),
+    ],
+
+    'whatsapp' => [
+        'enabled' => filter_var(env('WHATSAPP_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+        'access_token' => (string) env('WHATSAPP_ACCESS_TOKEN', ''),
+        'phone_number_id' => (string) env('WHATSAPP_PHONE_NUMBER_ID', ''),
+        'business_account_id' => (string) env('WHATSAPP_BUSINESS_ACCOUNT_ID', ''),
+        'api_version' => (string) env('WHATSAPP_API_VERSION', 'v21.0'),
+        'verify_token' => (string) env('WHATSAPP_VERIFY_TOKEN', ''),
+        'app_secret' => (string) env('WHATSAPP_APP_SECRET', ''),
+        'admin_phone' => (string) env('WHATSAPP_ADMIN_PHONE', ''),
+        'template_language' => (string) env('WHATSAPP_TEMPLATE_LANGUAGE', 'en'),
+        'admin_order_template' => (string) env('WHATSAPP_ADMIN_ORDER_TEMPLATE', ''),
+        'customer_status_template' => (string) env('WHATSAPP_CUSTOMER_STATUS_TEMPLATE', ''),
+        'customer_order_template' => (string) env('WHATSAPP_CUSTOMER_ORDER_TEMPLATE', ''),
+        'welcome_template' => (string) env('WHATSAPP_WELCOME_TEMPLATE', ''),
+    ],
+
 ];

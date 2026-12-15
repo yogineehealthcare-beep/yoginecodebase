@@ -40,7 +40,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
           image={product?.images[0]}
           name={product?.name ?? 'Product'}
           categoryId={product?.categoryId}
-          variantLabel={variant?.name}
+          variantLabel={variant?.name?.trim() || undefined}
         />
       </Link>
 
@@ -53,8 +53,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
             >
               {product?.name ?? 'Ayurvedic Product'}
             </Link>
-            {variant && (
-              <p className="text-xs text-text-secondary mt-0.5">Pack: {variant.name}</p>
+            {variant?.name?.trim() && (
+              <p className="text-xs text-text-secondary mt-0.5">Pack: {variant.name.trim()}</p>
             )}
           </div>
           <button

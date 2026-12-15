@@ -1,17 +1,110 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Edit, Eye, Layers, Plus, Trash2, Video } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Edit,
+  Eye,
+  Layers,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  Video,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { AdvertisementSlider } from '../../components/home';
 import {
   Badge, Button, ConfirmDialog, FileUpload, Input, Modal, Select, Textarea,
 } from '../../components/ui';
-import { getAdminBannerService } from '../../services';
+import { getAdminBannerService, getMediaService } from '../../services';
 import type { Banner, BannerMediaType, BannerPlacement } from '../../types';
+import {
+  analyzeAndAdaptBannerImage,
+  detectLiveBannerContainerSpecs,
+  type BannerAdaptationAnalysis,
+  type DetectedBannerSpecMap,
+  type DetectedContainerDimensions,
+} from '../../utils';
+
+interface VariantAdaptationSummary {
+  status: BannerAdaptationAnalysis['status'];
+  originalWidth: number;
+  originalHeight: number;
+  originalRatio: number;
+  targetWidth: number;
+  targetHeight: number;
+  targetRatio: number;
+  adaptedWidth?: number;
+  adaptedHeight?: number;
+  adaptedRatio?: number;
+  hadBlankPanels: boolean;
+  needsManualComposition: boolean;
+  reason: string;
+}
+
+function toAdaptationSummary(analysis: BannerAdaptationAnalysis): VariantAdaptationSummary {
+  return {
+    status: analysis.status,
+    originalWidth: analysis.originalWidth,
+    originalHeight: analysis.originalHeight,
+    originalRatio: Number(analysis.originalRatio.toFixed(3)),
+    targetWidth: analysis.targetWidth,
+    targetHeight: analysis.targetHeight,
+    targetRatio: Number(analysis.targetRatio.toFixed(3)),
+    adaptedWidth: analysis.adaptedWidth,
+    adaptedHeight: analysis.adaptedHeight,
+    adaptedRatio: analysis.adaptedRatio ? Number(analysis.adaptedRatio.toFixed(3)) : undefined,
+    hadBlankPanels: analysis.hadBlankPanels,
+    needsManualComposition: analysis.needsManualComposition,
+    reason: analysis.reason,
+  };
+}
+
+function formatSpecContainerLabel(spec: DetectedContainerDimensions): string {
+  return `${Math.round(spec.renderedWidth)} × ${Math.round(spec.renderedHeight)} px · ${spec.breakpointLabel} (${spec.objectFit})`;
+}
 
 export const BannersPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [activePlacement, setActivePlacement] = useState<BannerPlacement>('banner_1');
+  const [detectedSpecs, setDetectedSpecs] = useState<DetectedBannerSpecMap | null>(null);
+  const [detectingSpecs, setDetectingSpecs] = useState(true);
+  const [batchAuditing, setBatchAuditing] = useState(false);
+  const [auditProgress, setAuditProgress] = useState<string | null>(null);
+
+  const runLiveDetection = useCallback(async () => {
+    setDetectingSpecs(true);
+    try {
+      const specs = await detectLiveBannerContainerSpecs();
+      setDetectedSpecs(specs);
+      return specs;
+    } catch {
+      return null;
+    } finally {
+      setDetectingSpecs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runLiveDetection();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onResize = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void runLiveDetection();
+      }, 280);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [runLiveDetection]);
 
   const { data: allBanners = [] } = useQuery({
     queryKey: ['admin', 'banners'],
@@ -24,6 +117,7 @@ export const BannersPage: React.FC = () => {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [editing, setEditing] = useState<Banner | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Banner | null>(null);
 
@@ -45,6 +139,11 @@ export const BannersPage: React.FC = () => {
   const [secondaryButtonLink, setSecondaryButtonLink] = useState('');
   const [desktopImages, setDesktopImages] = useState<string[]>([]);
   const [mobileImages, setMobileImages] = useState<string[]>([]);
+  const [desktopBackupImage, setDesktopBackupImage] = useState<string | null>(null);
+  const [mobileBackupImage, setMobileBackupImage] = useState<string | null>(null);
+  const [desktopAnalysis, setDesktopAnalysis] = useState<BannerAdaptationAnalysis | null>(null);
+  const [mobileAnalysis, setMobileAnalysis] = useState<BannerAdaptationAnalysis | null>(null);
+  const [savedAdaptationReport, setSavedAdaptationReport] = useState<Record<string, unknown> | null>(null);
   const [isActive, setIsActive] = useState(true);
 
   const refresh = async () => {
@@ -72,6 +171,11 @@ export const BannersPage: React.FC = () => {
     setSecondaryButtonLink('');
     setDesktopImages([]);
     setMobileImages([]);
+    setDesktopBackupImage(null);
+    setMobileBackupImage(null);
+    setDesktopAnalysis(null);
+    setMobileAnalysis(null);
+    setSavedAdaptationReport(null);
     setIsActive(true);
     setModalOpen(true);
   };
@@ -96,6 +200,11 @@ export const BannersPage: React.FC = () => {
     setSecondaryButtonLink(b.secondaryButtonLink || '');
     setDesktopImages(b.desktopImage ? [b.desktopImage] : []);
     setMobileImages(b.mobileImage ? [b.mobileImage] : []);
+    setDesktopBackupImage(b.desktopBackupImage || null);
+    setMobileBackupImage(b.mobileBackupImage || null);
+    setDesktopAnalysis(null);
+    setMobileAnalysis(null);
+    setSavedAdaptationReport(b.adaptationReport || null);
     setIsActive(b.isActive);
     setModalOpen(true);
   };
@@ -111,6 +220,13 @@ export const BannersPage: React.FC = () => {
       desktopImages[0] ?? (posterImage.trim() || '/assets/banners/campaign-brand-hero-desktop.webp');
     const resolvedMobile =
       mobileImages[0] ?? (desktopImages[0] ? desktopImages[0] : posterImage.trim() || '/assets/banners/campaign-brand-hero-mobile.webp');
+
+    const nextReport: Record<string, unknown> = {
+      ...(savedAdaptationReport || {}),
+      detectedAt: new Date().toISOString(),
+      ...(desktopAnalysis ? { desktop: toAdaptationSummary(desktopAnalysis) } : {}),
+      ...(mobileAnalysis ? { mobile: toAdaptationSummary(mobileAnalysis) } : {}),
+    };
 
     const payload = {
       placement,
@@ -130,6 +246,9 @@ export const BannersPage: React.FC = () => {
       secondaryButtonLink: secondaryButtonLink.trim() || undefined,
       desktopImage: resolvedDesktop,
       mobileImage: resolvedMobile,
+      desktopBackupImage: desktopBackupImage || undefined,
+      mobileBackupImage: mobileBackupImage || undefined,
+      adaptationReport: desktopAnalysis || mobileAnalysis || savedAdaptationReport ? nextReport : undefined,
       sortOrder: editing?.sortOrder ?? banners.length + 1,
       isActive,
     };
@@ -146,6 +265,170 @@ export const BannersPage: React.FC = () => {
       await refresh();
     } catch (err: any) {
       toast.error(err?.message || 'Failed to save banner');
+    }
+  };
+
+  const handleAuditAndCorrectAll = async () => {
+    const specs = detectedSpecs || (await runLiveDetection());
+    if (!specs) {
+      toast.error('Could not detect rendered banner container dimensions.');
+      return;
+    }
+
+    const imageBanners = allBanners.filter((b) => (b.mediaType || 'image') === 'image');
+    if (imageBanners.length === 0) {
+      toast('No image banners found to audit.');
+      return;
+    }
+
+    setBatchAuditing(true);
+    let adaptedCount = 0;
+    let flaggedCount = 0;
+    let matchedCount = 0;
+
+    try {
+      const svc = getAdminBannerService();
+      const media = getMediaService();
+
+      for (let idx = 0; idx < imageBanners.length; idx += 1) {
+        const b = imageBanners[idx];
+        const bPlacement = (b.placement || 'banner_1') as BannerPlacement;
+        const pSpec = specs[bPlacement];
+        setAuditProgress(`Inspecting slide ${idx + 1} of ${imageBanners.length}...`);
+
+        let nextDesktop = b.desktopImage;
+        let nextDesktopBackup = b.desktopBackupImage || null;
+        let nextMobile = b.mobileImage;
+        let nextMobileBackup = b.mobileBackupImage || null;
+        let changed = false;
+
+        const sourceDesktop = b.desktopBackupImage || b.desktopImage;
+        const desktopMime = sourceDesktop.toLowerCase().endsWith('.jpg') || sourceDesktop.toLowerCase().endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/png';
+        const dRes = sourceDesktop
+          ? await analyzeAndAdaptBannerImage(
+              sourceDesktop,
+              pSpec.desktop.recommendedWidth,
+              pSpec.desktop.recommendedHeight,
+              desktopMime,
+            )
+          : null;
+
+        if (dRes) {
+          if (dRes.status === 'adapted' && dRes.adaptedBlob) {
+            const existingDesktop = (b.adaptationReport?.desktop as VariantAdaptationSummary | undefined);
+            const alreadyAppliedSameTarget =
+              Boolean(b.desktopBackupImage) &&
+              existingDesktop?.status === 'adapted' &&
+              existingDesktop?.targetWidth === dRes.targetWidth &&
+              existingDesktop?.targetHeight === dRes.targetHeight &&
+              existingDesktop?.adaptedWidth === dRes.adaptedWidth &&
+              existingDesktop?.adaptedHeight === dRes.adaptedHeight;
+
+            if (!alreadyAppliedSameTarget) {
+              const ext = dRes.adaptedBlob.type === 'image/jpeg' ? 'jpg' : 'png';
+              const file = new File([dRes.adaptedBlob], `adapted-desktop-${b.id}-${Date.now()}.${ext}`, {
+                type: dRes.adaptedBlob.type || 'image/png',
+              });
+              const uploaded = media.uploadDetailed
+                ? await media.uploadDetailed(file, {
+                    folder: 'banners',
+                    target: 'desktop',
+                    placement: bPlacement,
+                    targetWidth: pSpec.desktop.recommendedWidth,
+                    targetHeight: pSpec.desktop.recommendedHeight,
+                  })
+                : { url: await media.upload(file, { folder: 'banners', target: 'desktop', placement: bPlacement }) };
+              if (!nextDesktopBackup) {
+                nextDesktopBackup = b.desktopImage;
+              }
+              nextDesktop = uploaded.url;
+              changed = true;
+              adaptedCount += 1;
+            }
+          } else if (dRes.status === 'needs_manual_composition') {
+            flaggedCount += 1;
+          } else {
+            matchedCount += 1;
+          }
+        }
+
+        const sourceMobile = b.mobileBackupImage || b.mobileImage;
+        const mobileMime = sourceMobile.toLowerCase().endsWith('.jpg') || sourceMobile.toLowerCase().endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/png';
+        const mRes = sourceMobile
+          ? await analyzeAndAdaptBannerImage(
+              sourceMobile,
+              pSpec.mobile.recommendedWidth,
+              pSpec.mobile.recommendedHeight,
+              mobileMime,
+            )
+          : null;
+
+        if (mRes) {
+          if (mRes.status === 'adapted' && mRes.adaptedBlob) {
+            const existingMobile = (b.adaptationReport?.mobile as VariantAdaptationSummary | undefined);
+            const alreadyAppliedSameTarget =
+              Boolean(b.mobileBackupImage) &&
+              existingMobile?.status === 'adapted' &&
+              existingMobile?.targetWidth === mRes.targetWidth &&
+              existingMobile?.targetHeight === mRes.targetHeight &&
+              existingMobile?.adaptedWidth === mRes.adaptedWidth &&
+              existingMobile?.adaptedHeight === mRes.adaptedHeight;
+
+            if (!alreadyAppliedSameTarget) {
+              const ext = mRes.adaptedBlob.type === 'image/jpeg' ? 'jpg' : 'png';
+              const file = new File([mRes.adaptedBlob], `adapted-mobile-${b.id}-${Date.now()}.${ext}`, {
+                type: mRes.adaptedBlob.type || 'image/png',
+              });
+              const uploaded = media.uploadDetailed
+                ? await media.uploadDetailed(file, {
+                    folder: 'banners',
+                    target: 'mobile',
+                    placement: bPlacement,
+                    targetWidth: pSpec.mobile.recommendedWidth,
+                    targetHeight: pSpec.mobile.recommendedHeight,
+                  })
+                : { url: await media.upload(file, { folder: 'banners', target: 'mobile', placement: bPlacement }) };
+              if (!nextMobileBackup) {
+                nextMobileBackup = b.mobileImage;
+              }
+              nextMobile = uploaded.url;
+              changed = true;
+              adaptedCount += 1;
+            }
+          } else if (mRes.status === 'needs_manual_composition') {
+            flaggedCount += 1;
+          } else {
+            matchedCount += 1;
+          }
+        }
+
+        const reportPayload: Record<string, unknown> = {
+          detectedAt: new Date().toISOString(),
+          ...(dRes ? { desktop: toAdaptationSummary(dRes) } : {}),
+          ...(mRes ? { mobile: toAdaptationSummary(mRes) } : {}),
+        };
+
+        await svc.update(b.id, {
+          ...(changed ? { desktopImage: nextDesktop, mobileImage: nextMobile } : {}),
+          desktopBackupImage: nextDesktopBackup || undefined,
+          mobileBackupImage: nextMobileBackup || undefined,
+          adaptationReport: reportPayload,
+        });
+      }
+
+      await refresh();
+      toast.success(
+        `Banner audit complete: ${adaptedCount} adapted (backups saved), ${matchedCount} matched, ${flaggedCount} flagged for manual composition.`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to audit existing banners');
+    } finally {
+      setBatchAuditing(false);
+      setAuditProgress(null);
     }
   };
 
@@ -183,6 +466,9 @@ export const BannersPage: React.FC = () => {
 
   const activeCount = banners.filter((b) => b.isActive).length;
   const inactiveCount = banners.length - activeCount;
+  const activeSpec = detectedSpecs?.[activePlacement];
+  const modalSpec = detectedSpecs?.[placement];
+  const previewContainerSpec = activeSpec?.[previewViewport];
 
   return (
     <div className="space-y-6">
@@ -193,7 +479,15 @@ export const BannersPage: React.FC = () => {
             Manage Banner 1 (Top Hero Carousel) and Banner 2 (Mid-Page Promotional Carousel).
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            leftIcon={<Sparkles className="h-4 w-4" />}
+            onClick={() => void handleAuditAndCorrectAll()}
+            disabled={batchAuditing || detectingSpecs || allBanners.length === 0}
+          >
+            {batchAuditing ? (auditProgress || 'Auditing...') : 'Audit & Correct Existing Banners'}
+          </Button>
           <Button
             variant="outline"
             leftIcon={<Eye className="h-4 w-4" />}
@@ -236,6 +530,55 @@ export const BannersPage: React.FC = () => {
         </button>
       </div>
 
+      {/* Live Detected Storefront Container Specs */}
+      <div className="rounded-xl bg-bg-cream/80 border border-border px-4 py-3 text-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold text-text-primary">
+            <Monitor className="h-4 w-4 text-primary" />
+            <span>
+              Live Detected Storefront Container Dimensions (
+              {activePlacement === 'banner_1' ? 'Banner 1 · .hero' : 'Banner 2 · .promo-slide'})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void runLiveDetection()}
+            disabled={detectingSpecs}
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-primary hover:underline disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3 w-3 ${detectingSpecs ? 'animate-spin' : ''}`} />
+            {detectingSpecs ? 'Measuring storefront containers...' : 'Re-detect Live Containers'}
+          </button>
+        </div>
+
+        {activeSpec ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            <div className="rounded-lg bg-white border border-border/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-text-secondary">
+                <strong className="text-text-primary">Desktop ({activeSpec.desktop.breakpointLabel}):</strong>{' '}
+                {Math.round(activeSpec.desktop.renderedWidth)} × {Math.round(activeSpec.desktop.renderedHeight)} px
+              </span>
+              <span className="font-mono font-semibold text-primary">
+                Rec: {activeSpec.desktop.recommendedWidth} × {activeSpec.desktop.recommendedHeight} px (
+                {activeSpec.desktop.aspectRatio.toFixed(2)}:1)
+              </span>
+            </div>
+            <div className="rounded-lg bg-white border border-border/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-text-secondary">
+                <strong className="text-text-primary">Mobile ({activeSpec.mobile.breakpointLabel}):</strong>{' '}
+                {Math.round(activeSpec.mobile.renderedWidth)} × {Math.round(activeSpec.mobile.renderedHeight)} px
+              </span>
+              <span className="font-mono font-semibold text-primary">
+                Rec: {activeSpec.mobile.recommendedWidth} × {activeSpec.mobile.recommendedHeight} px (
+                {activeSpec.mobile.aspectRatio.toFixed(2)}:1)
+              </span>
+            </div>
+          </div>
+        ) : (
+          <p className="text-text-secondary">Inspecting live storefront stylesheet breakpoints and container bounding boxes...</p>
+        )}
+      </div>
+
       {/* Active/Inactive Count Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white border border-border px-4 py-2.5 text-xs">
         <div className="flex items-center gap-4">
@@ -264,20 +607,25 @@ export const BannersPage: React.FC = () => {
             </Button>
           </div>
         ) : (
-          banners.map((b, idx) => (
+          banners.map((b, idx) => {
+            const dRep = b.adaptationReport?.desktop as Partial<VariantAdaptationSummary> | undefined;
+            const mRep = b.adaptationReport?.mobile as Partial<VariantAdaptationSummary> | undefined;
+            const hasManualFlag = Boolean(dRep?.needsManualComposition || mRep?.needsManualComposition);
+            const hasBackup = Boolean(b.desktopBackupImage || b.mobileBackupImage);
+            return (
             <div
               key={b.id}
               className="rounded-xl border border-border bg-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm"
             >
               <div className="flex items-start gap-4 min-w-0">
-                <div className="h-24 w-36 rounded-lg bg-primary-dark text-cream flex items-center justify-center overflow-hidden shrink-0 text-xs text-center p-2 relative">
+                <div className="h-24 w-36 rounded-lg bg-[#f4f1ea] text-text-primary flex items-center justify-center overflow-hidden shrink-0 text-xs text-center p-1 relative border border-border">
                   {b.mediaType === 'video' ? (
-                    <div className="flex flex-col items-center gap-1 text-gold">
+                    <div className="flex flex-col items-center gap-1 text-primary">
                       <Video className="h-6 w-6" />
                       <span className="text-[10px]">Video Slide</span>
                     </div>
                   ) : b.desktopImage ? (
-                    <img src={b.desktopImage} alt={b.title} className="w-full h-full object-cover" />
+                    <img src={b.desktopImage} alt={b.title || 'Banner'} className="w-full h-full object-contain" />
                   ) : (
                     <span className="opacity-80">Default Slide</span>
                   )}
@@ -298,6 +646,18 @@ export const BannersPage: React.FC = () => {
                     <Badge variant="secondary" size="sm">
                       {b.placement === 'banner_2' ? 'Banner 2 (Promo)' : 'Banner 1 (Hero)'}
                     </Badge>
+                    {hasBackup && (
+                      <Badge variant="success" size="sm">
+                        <CheckCircle2 className="h-3 w-3 mr-1 inline" />
+                        Adapted · Backup Saved
+                      </Badge>
+                    )}
+                    {hasManualFlag && (
+                      <Badge variant="warning" size="sm">
+                        <AlertTriangle className="h-3 w-3 mr-1 inline" />
+                        Manual Composition Needed
+                      </Badge>
+                    )}
                   </div>
                   {b.subheading && (
                     <p className="text-xs font-mono text-primary font-medium tracking-wide">
@@ -377,7 +737,8 @@ export const BannersPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
 
@@ -509,38 +870,144 @@ export const BannersPage: React.FC = () => {
                 </div>
               )}
               <FileUpload
-                label="Poster Image (shown while video loads or if autoplay is blocked)"
+                label="Video Poster Image"
+                recommendedDimensionsLabel={
+                  modalSpec
+                    ? `Recommended: ${modalSpec.desktop.recommendedWidth} × ${modalSpec.desktop.recommendedHeight} px (${modalSpec.desktop.aspectRatio.toFixed(2)}:1)`
+                    : 'Detecting live container dimensions...'
+                }
+                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                 folder="banners"
                 target="poster"
+                placement={placement}
+                previewSpec={
+                  modalSpec
+                    ? {
+                        width: modalSpec.desktop.recommendedWidth,
+                        height: modalSpec.desktop.recommendedHeight,
+                        renderedWidth: modalSpec.desktop.renderedWidth,
+                        renderedHeight: modalSpec.desktop.renderedHeight,
+                        objectFit: modalSpec.desktop.objectFit,
+                        containerLabel: `Poster Frame (${formatSpecContainerLabel(modalSpec.desktop)})`,
+                      }
+                    : undefined
+                }
                 multiple={false}
                 maxFiles={1}
                 urls={posterImage ? [posterImage] : []}
                 onChange={(urls) => setPosterImage(urls[0] || '')}
-                helperText="Recommended 1472×640 px · JPEG, PNG, or WebP up to 10 MB · Stored on Laravel server"
+                helperText={
+                  modalSpec
+                    ? `Recommended ${modalSpec.desktop.recommendedWidth}×${modalSpec.desktop.recommendedHeight} px (${formatSpecContainerLabel(modalSpec.desktop)}) · PNG, JPG, JPEG, or WebP up to 10 MB`
+                    : 'PNG, JPG, JPEG, or WebP up to 10 MB · Stored on Laravel server'
+                }
               />
             </div>
           ) : (
             <div className="space-y-4">
+              <div className="rounded-lg bg-bg-cream border border-border px-3.5 py-2.5 text-xs text-text-secondary flex flex-wrap items-center justify-between gap-2">
+                {modalSpec ? (
+                  <>
+                    <span>
+                      <strong className="text-text-primary">Detected Desktop Target:</strong>{' '}
+                      {modalSpec.desktop.recommendedWidth} × {modalSpec.desktop.recommendedHeight} px (
+                      {modalSpec.desktop.aspectRatio.toFixed(2)}:1 · {modalSpec.desktop.breakpointLabel})
+                    </span>
+                    <span>
+                      <strong className="text-text-primary">Detected Mobile Target:</strong>{' '}
+                      {modalSpec.mobile.recommendedWidth} × {modalSpec.mobile.recommendedHeight} px (
+                      {modalSpec.mobile.aspectRatio.toFixed(2)}:1 · {modalSpec.mobile.breakpointLabel})
+                    </span>
+                  </>
+                ) : (
+                  <span>Detecting live storefront container dimensions and responsive breakpoints...</span>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FileUpload
-                  label="Desktop Image (1472×640 recommended)"
+                  label="Desktop Banner Image"
+                  recommendedDimensionsLabel={
+                    modalSpec
+                      ? `Recommended: ${modalSpec.desktop.recommendedWidth} × ${modalSpec.desktop.recommendedHeight} px`
+                      : 'Detecting...'
+                  }
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                   folder="banners"
                   target="desktop"
+                  placement={placement}
+                  previewSpec={
+                    modalSpec
+                      ? {
+                          width: modalSpec.desktop.recommendedWidth,
+                          height: modalSpec.desktop.recommendedHeight,
+                          renderedWidth: modalSpec.desktop.renderedWidth,
+                          renderedHeight: modalSpec.desktop.renderedHeight,
+                          objectFit: modalSpec.desktop.objectFit,
+                          containerLabel: `Desktop Container (${modalSpec.desktop.aspectRatio.toFixed(2)}:1)`,
+                        }
+                      : undefined
+                  }
+                  backupUrl={desktopBackupImage}
+                  onBackupOriginal={(orig) => setDesktopBackupImage((prev) => prev || orig)}
+                  onAnalysisChange={setDesktopAnalysis}
                   multiple={false}
                   urls={desktopImages}
-                  onChange={setDesktopImages}
+                  onChange={(nextUrls) => {
+                    setDesktopImages(nextUrls);
+                    if (nextUrls.length === 0) {
+                      setDesktopBackupImage(null);
+                      setDesktopAnalysis(null);
+                    }
+                  }}
                   maxFiles={1}
-                  helperText="Recommended 1472×640 px · JPEG, PNG, or WebP up to 10 MB · Stored on Laravel server"
+                  helperText={
+                    modalSpec
+                      ? `Recommended ${modalSpec.desktop.recommendedWidth}×${modalSpec.desktop.recommendedHeight} px (${formatSpecContainerLabel(modalSpec.desktop)}) · PNG, JPG, JPEG, WebP up to 10 MB`
+                      : 'PNG, JPG, JPEG, WebP up to 10 MB'
+                  }
                 />
                 <FileUpload
-                  label="Mobile Image (750×800 recommended)"
+                  label="Mobile Banner Image"
+                  recommendedDimensionsLabel={
+                    modalSpec
+                      ? `Recommended: ${modalSpec.mobile.recommendedWidth} × ${modalSpec.mobile.recommendedHeight} px`
+                      : 'Detecting...'
+                  }
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                   folder="banners"
                   target="mobile"
+                  placement={placement}
+                  previewSpec={
+                    modalSpec
+                      ? {
+                          width: modalSpec.mobile.recommendedWidth,
+                          height: modalSpec.mobile.recommendedHeight,
+                          renderedWidth: modalSpec.mobile.renderedWidth,
+                          renderedHeight: modalSpec.mobile.renderedHeight,
+                          objectFit: modalSpec.mobile.objectFit,
+                          containerLabel: `Mobile Container (${modalSpec.mobile.aspectRatio.toFixed(2)}:1)`,
+                        }
+                      : undefined
+                  }
+                  backupUrl={mobileBackupImage}
+                  onBackupOriginal={(orig) => setMobileBackupImage((prev) => prev || orig)}
+                  onAnalysisChange={setMobileAnalysis}
                   multiple={false}
                   urls={mobileImages}
-                  onChange={setMobileImages}
+                  onChange={(nextUrls) => {
+                    setMobileImages(nextUrls);
+                    if (nextUrls.length === 0) {
+                      setMobileBackupImage(null);
+                      setMobileAnalysis(null);
+                    }
+                  }}
                   maxFiles={1}
-                  helperText="Recommended 750×800 px · JPEG, PNG, or WebP up to 10 MB · Stored on Laravel server"
+                  helperText={
+                    modalSpec
+                      ? `Recommended ${modalSpec.mobile.recommendedWidth}×${modalSpec.mobile.recommendedHeight} px (${formatSpecContainerLabel(modalSpec.mobile)}) · PNG, JPG, JPEG, WebP up to 10 MB`
+                      : 'PNG, JPG, JPEG, WebP up to 10 MB'
+                  }
                 />
               </div>
             </div>
@@ -650,15 +1117,74 @@ export const BannersPage: React.FC = () => {
       <Modal
         isOpen={previewOpen}
         onClose={() => setPreviewOpen(false)}
-        title={`Live Preview: ${activePlacement === 'banner_1' ? 'Banner 1 (Full-Screen Hero)' : 'Banner 2 (Promotional Carousel)'}`}
+        title={`Live Preview: ${activePlacement === 'banner_1' ? 'Banner 1 (Hero Carousel)' : 'Banner 2 (Promotional Carousel)'}`}
         size="full"
       >
-        <div className="horizons-storefront rounded-lg overflow-hidden border border-border">
-          <AdvertisementSlider
-            banners={banners.filter((b) => b.isActive)}
-            variant={activePlacement === 'banner_1' ? 'hero' : 'promo'}
-            previewMode
-          />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-border bg-white p-1">
+              <button
+                type="button"
+                onClick={() => setPreviewViewport('desktop')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                  previewViewport === 'desktop'
+                    ? 'bg-primary text-white'
+                    : 'text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                Desktop{' '}
+                {activeSpec
+                  ? `(${activeSpec.desktop.recommendedWidth}×${activeSpec.desktop.recommendedHeight})`
+                  : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewViewport('mobile')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                  previewViewport === 'mobile'
+                    ? 'bg-primary text-white'
+                    : 'text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                Mobile{' '}
+                {activeSpec
+                  ? `(${activeSpec.mobile.recommendedWidth}×${activeSpec.mobile.recommendedHeight})`
+                  : ''}
+              </button>
+            </div>
+            <span className="text-xs text-text-secondary font-mono">
+              {previewContainerSpec ? formatSpecContainerLabel(previewContainerSpec) : 'Detecting container...'}
+            </span>
+          </div>
+
+          <div
+            className="horizons-storefront rounded-lg overflow-hidden border border-border mx-auto w-full"
+            style={{
+              minHeight: 'auto',
+              ...(previewViewport === 'mobile' && previewContainerSpec
+                ? { maxWidth: `${previewContainerSpec.viewportWidth}px` }
+                : {}),
+            }}
+          >
+            <AdvertisementSlider
+              banners={banners.filter((b) => b.isActive)}
+              variant={activePlacement === 'banner_1' ? 'hero' : 'promo'}
+              previewMode
+              previewViewport={previewViewport}
+              previewContainerSpec={
+                previewContainerSpec
+                  ? {
+                      width: previewContainerSpec.renderedWidth,
+                      height: previewContainerSpec.renderedHeight,
+                      viewportWidth: previewContainerSpec.viewportWidth,
+                      objectFit: previewContainerSpec.objectFit,
+                    }
+                  : undefined
+              }
+            />
+          </div>
         </div>
       </Modal>
     </div>

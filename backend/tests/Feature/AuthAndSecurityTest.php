@@ -207,7 +207,7 @@ class AuthAndSecurityTest extends TestCase
         $this->withHeaders($headers)->getJson('/api/v1/auth/me')->assertStatus(401);
     }
 
-    public function test_google_oauth_does_not_silently_link_existing_email_password_account(): void
+    public function test_google_oauth_unifies_login_and_signup_by_verified_email_without_duplicates(): void
     {
         $headers = $this->statefulHeaders();
         $existing = Customer::create([
@@ -217,32 +217,42 @@ class AuthAndSecurityTest extends TestCase
             'password' => 'PriyaSecret#1',
         ]);
 
+        // Unverified Google email must still be rejected cleanly
         $this->mockGoogleSocialiteUser([
-            'sub' => 'google-sub-collision',
+            'sub' => 'google-sub-unverified',
+            'email' => 'priya@example.com',
+            'email_verified' => false,
+        ], 'priya@example.com', 'Priya Unverified');
+
+        $this->withHeaders($headers)
+            ->get('/auth/google/callback')
+            ->assertRedirect('/login?oauth_error=email_unverified');
+        $this->withHeaders($headers)->getJson('/api/v1/auth/me')->assertStatus(401);
+
+        // Verified Google login for an existing email/password customer signs into existing account without duplicate
+        $this->mockGoogleSocialiteUser([
+            'sub' => 'google-sub-unified',
             'email' => 'priya@example.com',
             'email_verified' => true,
         ], 'priya@example.com', 'Priya Google');
 
         $res = $this->withHeaders($headers)->get('/auth/google/callback');
-        $res->assertRedirect('/login?link_google=1');
+        $res->assertRedirect('/account');
 
-        // Not logged in yet, and google_id not attached yet!
-        $this->withHeaders($headers)->getJson('/api/v1/auth/me')->assertStatus(401);
-        $this->assertNull($existing->fresh()->google_id);
-
-        // Wrong password rejected during explicit link confirmation
         $this->withHeaders($headers)
-            ->postJson('/api/v1/auth/google/confirm-link', ['password' => 'WrongPassword'])
-            ->assertStatus(422);
-
-        // Correct password links securely & signs in
-        $this->withHeaders($headers)
-            ->postJson('/api/v1/auth/google/confirm-link', ['password' => 'PriyaSecret#1'])
+            ->getJson('/api/v1/auth/me')
             ->assertOk()
-            ->assertJsonPath('data.customer.email', 'priya@example.com')
-            ->assertJsonPath('data.customer.googleConnected', true);
+            ->assertJsonPath('data.id', (string) $existing->id)
+            ->assertJsonPath('data.email', 'priya@example.com')
+            ->assertJsonPath('data.googleConnected', true);
 
-        $this->assertSame('google-sub-collision', $existing->fresh()->google_id);
+        $this->assertSame(1, Customer::whereRaw('LOWER(email) = ?', ['priya@example.com'])->count());
+        $this->assertSame('google-sub-unified', $existing->fresh()->google_id);
+        $this->assertDatabaseHas('customer_social_accounts', [
+            'customer_id' => $existing->id,
+            'provider' => 'google',
+            'provider_user_id' => 'google-sub-unified',
+        ]);
     }
 
     public function test_admin_auth_rbac_and_customer_blocking(): void
@@ -428,5 +438,63 @@ class AuthAndSecurityTest extends TestCase
             ->get('/auth/admin/google/callback')
             ->assertStatus(403);
         $this->assertNull(AdminUser::whereRaw('LOWER(email) = ?', ['yogineehealthcare@gmail.com'])->first());
+    }
+
+    public function test_customer_address_update_preserves_session_and_returns_customer(): void
+    {
+        $headers = $this->statefulHeaders();
+        $this->withHeaders($headers)->get('/sanctum/csrf-cookie')->assertStatus(204);
+
+        $customer = Customer::create([
+            'name' => 'Sneha Kulkarni',
+            'email' => 'sneha.addr@example.com',
+            'phone' => '9876543219',
+            'password' => 'StrongPass123!',
+        ]);
+
+        $this->withHeaders($headers)
+            ->postJson('/api/v1/auth/login', ['email' => 'sneha.addr@example.com', 'password' => 'StrongPass123!'])
+            ->assertOk();
+
+        $created = $this->withHeaders($headers)
+            ->postJson('/api/v1/auth/addresses', [
+                'name' => 'Sneha Kulkarni',
+                'phone' => '9876543219',
+                'houseNumber' => '12',
+                'street' => 'Laxmi Road',
+                'area' => 'Sadashiv Peth',
+                'city' => 'Pune',
+                'state' => 'Maharashtra',
+                'pinCode' => '411030',
+            ])
+            ->assertCreated();
+
+        $addressId = $created->json('data.id');
+        $created->assertJsonPath('customer.id', (string) $customer->id);
+
+        // Update address via PATCH must keep session intact AND return updated customer envelope
+        $updated = $this->withHeaders($headers)
+            ->patchJson("/api/v1/auth/addresses/{$addressId}", [
+                'name' => 'Sneha Kulkarni',
+                'phone' => '9876543219',
+                'houseNumber' => '45B',
+                'street' => 'Rajarampuri 4th Lane',
+                'area' => 'Rajarampuri',
+                'city' => 'Kolhapur',
+                'state' => 'Maharashtra',
+                'pinCode' => '416008',
+            ])
+            ->assertOk();
+
+        $updated->assertJsonPath('data.city', 'Kolhapur')
+            ->assertJsonPath('customer.id', (string) $customer->id)
+            ->assertJsonPath('customer.addresses.0.city', 'Kolhapur');
+
+        // Session must still be authenticated after address update
+        $this->withHeaders($headers)
+            ->getJson('/api/v1/auth/me')
+            ->assertOk()
+            ->assertJsonPath('data.id', (string) $customer->id)
+            ->assertJsonPath('data.addresses.0.pinCode', '416008');
     }
 }

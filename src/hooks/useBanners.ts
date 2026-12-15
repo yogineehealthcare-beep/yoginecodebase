@@ -6,5 +6,7 @@ export function useBanners(placement?: BannerPlacement) {
   return useQuery({
     queryKey: ['banners', placement ?? 'all'],
     queryFn: () => getBannerService().getActive(placement),
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 }

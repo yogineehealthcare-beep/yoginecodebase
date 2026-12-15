@@ -75,11 +75,23 @@ const AdminOrdersPage = lazy(() =>
 const AdminOrderDetailPage = lazy(() =>
   import('../pages/admin/OrderDetailPage').then((m) => ({ default: m.AdminOrderDetailPage })),
 );
+const AdminShippingSettingsPage = lazy(() =>
+  import('../pages/admin/ShippingSettingsPage').then((m) => ({ default: m.ShippingSettingsPage })),
+);
 const CouponsPage = lazy(() =>
   import('../pages/admin/CouponsPage').then((m) => ({ default: m.CouponsPage })),
 );
 const BannersPage = lazy(() =>
   import('../pages/admin/BannersPage').then((m) => ({ default: m.BannersPage })),
+);
+const CertificatesPage = lazy(() =>
+  import('../pages/admin/CertificatesPage').then((m) => ({ default: m.CertificatesPage })),
+);
+const BotanicalsPage = lazy(() =>
+  import('../pages/admin/BotanicalsPage').then((m) => ({ default: m.BotanicalsPage })),
+);
+const DoctorProfilePage = lazy(() =>
+  import('../pages/admin/DoctorProfilePage').then((m) => ({ default: m.DoctorProfilePage })),
 );
 const AdminReviewsPage = lazy(() =>
   import('../pages/admin/ReviewsPage').then((m) => ({ default: m.AdminReviewsPage })),
@@ -154,8 +166,12 @@ export const AppRouter: React.FC = () => {
               <Route path="/admin/categories" element={<CategoriesPage />} />
               <Route path="/admin/orders" element={<AdminOrdersPage />} />
               <Route path="/admin/orders/:id" element={<AdminOrderDetailPage />} />
+              <Route path="/admin/shipping" element={<AdminShippingSettingsPage />} />
               <Route path="/admin/coupons" element={<CouponsPage />} />
               <Route path="/admin/banners" element={<BannersPage />} />
+              <Route path="/admin/doctor" element={<DoctorProfilePage />} />
+              <Route path="/admin/botanicals" element={<BotanicalsPage />} />
+              <Route path="/admin/certificates" element={<CertificatesPage />} />
               <Route path="/admin/reviews" element={<AdminReviewsPage />} />
               <Route path="/admin/content" element={<ContentPage />} />
               <Route path="/admin/customers" element={<CustomersPage />} />

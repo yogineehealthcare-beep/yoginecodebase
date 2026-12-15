@@ -16,9 +16,14 @@ class SiteSetting extends Model
         'free_shipping_threshold_paise',
         'cod_available',
         'cod_charge_paise',
+        'shipping_surcharge_paise',
+        'shipping_tax_percent',
+        'shipping_estimates_config',
+        'whatsapp_config',
         'promo_text',
         'announcement_enabled',
         'brand_content',
+        'cms_config',
     ];
 
     protected function casts(): array
@@ -28,8 +33,13 @@ class SiteSetting extends Model
             'free_shipping_threshold_paise' => 'integer',
             'cod_available' => 'boolean',
             'cod_charge_paise' => 'integer',
+            'shipping_surcharge_paise' => 'integer',
+            'shipping_tax_percent' => 'float',
+            'shipping_estimates_config' => 'array',
+            'whatsapp_config' => 'array',
             'announcement_enabled' => 'boolean',
             'brand_content' => 'array',
+            'cms_config' => 'array',
         ];
     }
 
@@ -45,8 +55,12 @@ class SiteSetting extends Model
             'freeShippingThresholdPaise' => (int) $this->free_shipping_threshold_paise,
             'codAvailable' => (bool) $this->cod_available,
             'codChargePaise' => (int) $this->cod_charge_paise,
+            'shippingSurchargePaise' => (int) $this->shipping_surcharge_paise,
+            'shippingTaxPercent' => (float) $this->shipping_tax_percent,
+            'shippingEstimatesConfig' => $this->shipping_estimates_config ?? null,
             'promoText' => $this->promo_text ?? '',
             'announcementEnabled' => (bool) $this->announcement_enabled,
+            'cmsConfig' => $this->cms_config ?? null,
         ];
     }
 }

@@ -5,6 +5,8 @@ export function useSettings() {
   return useQuery({
     queryKey: ['settings'],
     queryFn: () => getSettingsService().getPublic(),
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 }
 

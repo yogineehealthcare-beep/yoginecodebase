@@ -1,127 +1,174 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Heart, Leaf, Sprout } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { ProductGrid } from '../../components/product';
 import {
   AdvertisementSlider,
-  BrandStorySection,
+  CertificatesSection,
   ContactSection,
   CustomerReviewsSection,
+  DoctorProfileSection,
+  DosageSection,
+  PotentBotanicalsSection,
 } from '../../components/home';
-import { useBanners, useProducts } from '../../hooks';
+import { useBanners, useProducts, usePublicSettings } from '../../hooks';
+import {
+  buildOrganizationAndBrandNodes,
+  buildProductNode,
+  buildWebSiteNode,
+  OFFICIAL_SITE_ORIGIN,
+  OFFICIAL_SITE_URL,
+  toAbsoluteSiteUrl,
+  usePageSeo,
+} from '../../utils/seo';
 
 /**
- * Yoginee Healthcare — Exact Horizons Design Architecture
- * Features dynamic Banner 1 (Hero Carousel), Authentic Products Collection,
- * Banner 2 (Mid-Page Promotional Carousel), Principles & Philosophy,
- * Verified Brand Story & Ayurvedic Ingredients, Customer Reviews & Moderated Ratings,
- * and Contact Us Section.
+ * Yoginee Healthcare — Verified Storefront Homepage Order:
+ * 1. Banner 1
+ * 2. All Products link & Product Showcase (#collection)
+ * 3. Doctor Profile (Centered compact card)
+ * 4. Banner 2 (#promotions)
+ * 5. Ingredients (#potent-botanicals — after Doctor Card & Banner 2)
+ * 6. Product Certifications
+ * 7. Dosage & How to Use (Premium card with concise benefits)
+ * 8. Customer Reviews
+ * 9. A Haircare Product by Shri Shailam (directly after Reviews)
+ * 10. Compact Contact Icons & Business Addresses
  */
 export const HomePage: React.FC = () => {
-  const { data: heroBanners = [] } = useBanners('banner_1');
+  const { data: settings } = usePublicSettings();
+  const { data: heroBanners = [], isLoading: heroLoading } = useBanners('banner_1');
   const { data: promoBanners = [] } = useBanners('banner_2');
   const { data: productsRes, isLoading, isError } = useProducts({ perPage: 8 });
 
-  // Strictly filter out any demonstration placeholder items from public customer display
   const rawProducts = productsRes?.data ?? [];
   const publishedProducts = rawProducts.filter(
     (p) => !p.name.includes('[Demo Placeholder]') && p.status === 'published',
   );
+  const certifiedProducts = publishedProducts.filter(
+    (p) => p.certificate?.enabled && p.certificate.title?.trim() && p.certificate.number?.trim(),
+  );
+
+  const primaryProduct = publishedProducts[0];
+  usePageSeo({
+    title: 'Yoginee Healthcare — Official Ayurvedic Haircare & Yoginee Bhringa Hair Oil',
+    description:
+      'Official online store of Yoginee Healthcare. Explore Yoginee Bhringa Hair Oil by Shri Shailam Ayurvedic Pharmacy — rooted in Ayurveda and crafted for everyday haircare.',
+    canonicalUrl: OFFICIAL_SITE_URL,
+    ogType: 'website',
+    ogImage: toAbsoluteSiteUrl(primaryProduct?.desktopCardImage || primaryProduct?.images?.[0]),
+    structuredDataGraph: [
+      ...buildOrganizationAndBrandNodes(settings),
+      buildWebSiteNode(),
+      ...(primaryProduct
+        ? [
+            buildProductNode(primaryProduct),
+            {
+              '@type': 'CollectionPage',
+              '@id': `${OFFICIAL_SITE_ORIGIN}/#webpage`,
+              url: OFFICIAL_SITE_URL,
+              name: 'Yoginee Healthcare',
+              isPartOf: { '@id': `${OFFICIAL_SITE_ORIGIN}/#website` },
+              about: { '@id': `${OFFICIAL_SITE_ORIGIN}/#organization` },
+              mainEntity: { '@id': `${OFFICIAL_SITE_ORIGIN}/product/${primaryProduct.slug}#product` },
+            },
+          ]
+        : []),
+    ],
+  });
 
   return (
     <main>
-      {/* ── Banner 1: Hero Carousel (home/hero.tsx) ───────── */}
-      <AdvertisementSlider banners={heroBanners} variant="hero" />
+      {/* ── 1. Banner 1: Hero Carousel ──────────────────────── */}
+      <AdvertisementSlider banners={heroBanners} variant="hero" loading={heroLoading} />
 
-      {/* ── Collection: Your Everyday Essentials ───────── */}
+      {/* ── 2. All Products Link & Product Showcase ────────── */}
+      <div className="hero-all-products-wrap">
+        <Link to="/shop" className="hero-all-products-link">
+          <span>ALL PRODUCTS</span>
+          <span className="hero-all-products-arrow" aria-hidden="true">
+            &rarr;
+          </span>
+        </Link>
+      </div>
+
       <section className="collection" id="collection">
-        <div className="section-heading">
-          <div>
-            <span className="eyebrow">Thoughtfully chosen. Naturally yours.</span>
-            <h2>
-              Your everyday <em>essentials.</em>
-            </h2>
-          </div>
-          <Link className="text-link" to="/shop">
-            Shop the collection <ArrowUpRight size={17} />
-          </Link>
-        </div>
-
         {isError ? (
           <p>
-            Our collection couldn&apos;t load. <Link to="/shop">Try opening the shop again.</Link>
+            Our product couldn&apos;t load. <Link to="/shop">Try opening the shop again.</Link>
           </p>
         ) : isLoading || publishedProducts.length > 0 ? (
           <ProductGrid
-            products={publishedProducts.slice(0, 4)}
+            products={publishedProducts.slice(0, 8)}
             loading={isLoading}
-            skeletonCount={Math.max(1, Math.min(4, publishedProducts.length || 1))}
+            skeletonCount={Math.max(1, Math.min(2, publishedProducts.length || 1))}
+            gridClassName="homepage-product-grid"
           />
         ) : (
-          <p>Our next collection is on its way. Please visit again soon.</p>
+          <p>Our formulation is on its way. Please visit again soon.</p>
         )}
       </section>
 
-      {/* ── Banner 2: Mid-Page Promotional Carousel ─────── */}
+      {/* ── 3. Doctor Profile (Centered Compact Card) ──────── */}
+      <DoctorProfileSection />
+
+      {/* ── 4. Banner 2 (Restored Original Mid-Page Slider) ─── */}
       {promoBanners.length > 0 && (
         <AdvertisementSlider banners={promoBanners} variant="promo" />
       )}
 
-      {/* ── Principles (home/philosophy.tsx) ─────────────── */}
-      <section className="principles">
-        <div>
-          <Leaf strokeWidth={1.2} />
-          <span>
-            Botanical-first care<small>Inspired by nature&apos;s abundance</small>
-          </span>
-        </div>
-        <div>
-          <Sprout strokeWidth={1.2} />
-          <span>
-            Rooted in Ayurveda<small>Traditional wisdom, daily rituals</small>
-          </span>
-        </div>
-        <div>
-          <Heart strokeWidth={1.2} />
-          <span>
-            Care, without complexity<small>Time for yourself, every day</small>
-          </span>
-        </div>
-      </section>
+      {/* ── 5. Ingredients (After Doctor Card & Banner 2) ──── */}
+      <PotentBotanicalsSection />
 
-      {/* ── Philosophy (home/philosophy.tsx) ─────────────── */}
-      <section className="philosophy" id="philosophy">
-        <span className="vertical-label">02 / OUR PHILOSOPHY</span>
-        <div className="philosophy-heading">
-          <span className="eyebrow">A slower kind of self-care</span>
-          <h2>
-            Wellbeing isn&apos;t a destination.
-            <br />
-            It&apos;s a <em>daily practice.</em>
-          </h2>
-        </div>
-        <div className="philosophy-body">
-          <p>
-            At YOGINEE, we look to Ayurveda for a simple truth: care begins with connection. To
-            nature. To our bodies. To the little rituals that make us feel like ourselves.
-          </p>
-          <p>
-            Our healthcare and haircare collection brings this philosophy into your everyday — one
-            thoughtful moment at a time.
-          </p>
-          <Link className="text-link" to="/info">
-            Find your everyday ritual <ArrowUpRight size={17} />
-          </Link>
-        </div>
-      </section>
+      {/* ── 6. Product Certifications ──────────────────────── */}
+      <CertificatesSection />
 
-      {/* ── Verified Brand Story & Ayurvedic Ingredients ── */}
-      <BrandStorySection />
+      {certifiedProducts.length > 0 && (
+        <section
+          className="home-certifications-section"
+          aria-labelledby="products-certifications-heading"
+        >
+          <div className="home-certifications-inner">
+            <span id="products-certifications-heading" className="home-certifications-eyebrow">
+              PRODUCTS CERTIFICATIONS
+            </span>
+            <div className="home-certifications-list">
+              {certifiedProducts.map((p) => (
+                <div className="home-certifications-pill" key={p.id}>
+                  <ShieldCheck size={14} className="home-certifications-icon" aria-hidden="true" />
+                  <span className="home-certifications-product">{p.name}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="home-certifications-title">{p.certificate!.title}</span>
+                  <span className="home-certifications-code">{p.certificate!.number}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
-      {/* ── Customer Reviews & Ratings System ───────────── */}
+      {/* ── 7. Dosage & How to Use (Premium Card + Benefits) ─── */}
+      <DosageSection />
+
+      {/* ── 8. Customer Reviews ──────────────────────────────── */}
       <CustomerReviewsSection />
 
-      {/* ── Direct Contact Section ──────────────────────── */}
+      {/* ── 9. Manufacturer Attribution Directly After Reviews ─ */}
+      <section
+        className="shri-shailam-attribution-section"
+        aria-label="Manufacturer attribution"
+      >
+        <div className="shri-shailam-attribution-row">
+          <img
+            src="/assets/branding/yoginee-english-logo.png"
+            alt="Yoginee"
+            className="shri-shailam-yoginee-logo"
+          />
+          <span>A Haircare Product by Shri Shailam</span>
+        </div>
+      </section>
+
+      {/* ── 10. Compact Contact Icons & Business Addresses ───── */}
       <ContactSection />
     </main>
   );

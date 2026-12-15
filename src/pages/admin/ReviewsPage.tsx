@@ -235,6 +235,9 @@ export const AdminReviewsPage: React.FC = () => {
                   </Badge>
                   {r.isPinned && <Badge variant="secondary">PINNED</Badge>}
                   {r.isFeatured && <Badge variant="secondary">FEATURED</Badge>}
+                  {(r.isVerifiedPurchase ?? r.isVerifiedBuyer) && (
+                    <Badge variant="success">VERIFIED PURCHASE</Badge>
+                  )}
                 </div>
 
                 <div className="text-xs text-text-secondary">

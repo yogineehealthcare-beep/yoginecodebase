@@ -8,6 +8,7 @@ export interface ProductGridProps {
   products: Product[];
   loading?: boolean;
   skeletonCount?: number;
+  gridClassName?: string;
 }
 
 /**
@@ -17,13 +18,15 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
   products,
   loading = false,
   skeletonCount = 4,
+  gridClassName,
 }) => {
   const { data: categories } = useCategories();
   const categoryMap = new Map(categories?.map((c) => [c.id, c.name]) ?? []);
+  const gridClasses = gridClassName ? `product-grid ${gridClassName}` : 'product-grid';
 
   if (loading) {
     return (
-      <div className="product-grid">
+      <div className={gridClasses}>
         {Array.from({ length: skeletonCount }).map((_, i) => (
           <Skeleton key={i} variant="productCard" />
         ))}
@@ -32,7 +35,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
   }
 
   return (
-    <div className="product-grid">
+    <div className={gridClasses}>
       {products.map((p, i) => (
         <ProductCard
           key={p.id}

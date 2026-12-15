@@ -1,52 +1,18 @@
 import { isMockMode } from '../config';
 import {
-  ApiAdminAuthService, ApiAdminReviewService, ApiAuthService, ApiBannerService, ApiCartService,
-  ApiCategoryService, ApiContentService, ApiCouponService, ApiCustomerService,
-  ApiDashboardService, ApiMediaService, ApiOrderService, ApiPaymentService,
-  ApiProductService, ApiReviewService, ApiSettingsService, ApiWishlistService,
+  ApiAdminAuthService, ApiAdminReviewService, ApiAuthService, ApiBannerService, ApiBotanicalService, ApiCartService,
+  ApiCategoryService, ApiCertificateService, ApiContentService, ApiCouponService, ApiCustomerService,
+  ApiDashboardService, ApiDoctorProfileService, ApiMediaService, ApiOrderService, ApiPaymentService,
+  ApiProductService, ApiReviewService, ApiSettingsService, ApiShippingService, ApiWhatsAppAdminService, ApiWishlistService,
 } from './api/apiServices';
 import type {
-  IAdminAuthService, IAdminBannerService, IAdminCategoryService, IAdminContentService,
-  IAdminCouponService, IAdminCustomerService, IAdminOrderService, IAdminProductService,
-  IAdminReviewService, IAdminSettingsService, IAuthService, IBannerService, ICartService, ICategoryService,
-  IContentService, ICouponService, IDashboardService, IMediaService, IOrderService,
-  IPaymentService, IProductService, IReviewService, ISettingsService, IWishlistService,
+  IAdminAuthService, IAdminBannerService, IAdminBotanicalService, IAdminCategoryService, IAdminCertificateService, IAdminContentService,
+  IAdminCouponService, IAdminCustomerService, IAdminDoctorProfileService, IAdminOrderService, IAdminProductService,
+  IAdminReviewService, IAdminSettingsService, IAdminShippingService, IAuthService, IBannerService, IBotanicalService, ICartService, ICategoryService,
+  ICertificateService, IContentService, ICouponService, IDashboardService, IDoctorProfileService, IMediaService, IOrderService,
+  IPaymentService, IProductService, IReviewService, ISettingsService, IShippingService, IWhatsAppAdminService, IWishlistService,
 } from './contracts';
-import { MockAdminAuthService, MockAuthService } from './mock/mockAuthService';
-import { MockBannerService } from './mock/mockBannerService';
-import { MockCartService } from './mock/mockCartService';
-import { MockCategoryService } from './mock/mockCategoryService';
-import { MockContentService } from './mock/mockContentService';
-import { MockCouponService } from './mock/mockCouponService';
-import { MockCustomerService } from './mock/mockCustomerService';
-import { MockDashboardService } from './mock/mockDashboardService';
-import { MockMediaService } from './mock/mockMediaService';
-import { MockOrderService } from './mock/mockOrderService';
-import { MockPaymentService } from './mock/mockPaymentService';
-import { MockProductService } from './mock/mockProductService';
-import { MockAdminReviewService, MockReviewService } from './mock/mockReviewService';
-import { MockSettingsService } from './mock/mockSettingsService';
-import { MockWishlistService } from './mock/mockWishlistService';
-
-// Singletons cached per data mode
-const mockProduct = new MockProductService(false);
-const mockAdminProduct = new MockProductService(true);
-const mockCategory = new MockCategoryService();
-const mockCart = new MockCartService();
-const mockOrder = new MockOrderService();
-const mockPayment = new MockPaymentService();
-const mockBanner = new MockBannerService();
-const mockContent = new MockContentService();
-const mockCoupon = new MockCouponService();
-const mockAuth = new MockAuthService();
-const mockAdminAuth = new MockAdminAuthService();
-const mockSettings = new MockSettingsService();
-const mockDashboard = new MockDashboardService();
-const mockMedia = new MockMediaService();
-const mockWishlist = new MockWishlistService();
-const mockCustomer = new MockCustomerService();
-const mockReview = new MockReviewService();
-const mockAdminReview = new MockAdminReviewService();
+import { mockRegistry } from './mock/mockRegistry';
 
 const apiProduct = new ApiProductService(false);
 const apiAdminProduct = new ApiProductService(true);
@@ -66,48 +32,75 @@ const apiWishlist = new ApiWishlistService();
 const apiCustomer = new ApiCustomerService();
 const apiReview = new ApiReviewService();
 const apiAdminReview = new ApiAdminReviewService();
+const apiCertificate = new ApiCertificateService();
+const apiBotanical = new ApiBotanicalService();
+const apiDoctorProfile = new ApiDoctorProfileService();
+const apiShipping = new ApiShippingService();
+const apiWhatsAppAdmin = new ApiWhatsAppAdminService();
 
-export const getProductService = (): IProductService => (isMockMode() ? mockProduct : apiProduct);
+const getMockBundle = (): NonNullable<typeof mockRegistry> | null =>
+  isMockMode() && mockRegistry ? mockRegistry : null;
+
+export const getProductService = (): IProductService => getMockBundle()?.product ?? apiProduct;
 export const getAdminProductService = (): IAdminProductService =>
-  isMockMode() ? mockAdminProduct : apiAdminProduct;
+  getMockBundle()?.adminProduct ?? apiAdminProduct;
 
-export const getCategoryService = (): ICategoryService => (isMockMode() ? mockCategory : apiCategory);
+export const getCategoryService = (): ICategoryService => getMockBundle()?.category ?? apiCategory;
 export const getAdminCategoryService = (): IAdminCategoryService =>
-  isMockMode() ? mockCategory : apiCategory;
+  getMockBundle()?.category ?? apiCategory;
 
-export const getCartService = (): ICartService => (isMockMode() ? mockCart : apiCart);
-export const getOrderService = (): IOrderService => (isMockMode() ? mockOrder : apiOrder);
-export const getAdminOrderService = (): IAdminOrderService => (isMockMode() ? mockOrder : apiOrder);
-export const getPaymentService = (): IPaymentService => (isMockMode() ? mockPayment : apiPayment);
+export const getCartService = (): ICartService => getMockBundle()?.cart ?? apiCart;
+export const getOrderService = (): IOrderService => getMockBundle()?.order ?? apiOrder;
+export const getAdminOrderService = (): IAdminOrderService => getMockBundle()?.order ?? apiOrder;
+export const getPaymentService = (): IPaymentService => getMockBundle()?.payment ?? apiPayment;
 
-export const getBannerService = (): IBannerService => (isMockMode() ? mockBanner : apiBanner);
+export const getBannerService = (): IBannerService => getMockBundle()?.banner ?? apiBanner;
 export const getAdminBannerService = (): IAdminBannerService =>
-  isMockMode() ? mockBanner : apiBanner;
+  getMockBundle()?.banner ?? apiBanner;
 
-export const getContentService = (): IContentService => (isMockMode() ? mockContent : apiContent);
+export const getContentService = (): IContentService => getMockBundle()?.content ?? apiContent;
 export const getAdminContentService = (): IAdminContentService =>
-  isMockMode() ? mockContent : apiContent;
+  getMockBundle()?.content ?? apiContent;
 
-export const getCouponService = (): ICouponService => (isMockMode() ? mockCoupon : apiCoupon);
+export const getCouponService = (): ICouponService => getMockBundle()?.coupon ?? apiCoupon;
 export const getAdminCouponService = (): IAdminCouponService =>
-  isMockMode() ? mockCoupon : apiCoupon;
+  getMockBundle()?.coupon ?? apiCoupon;
 
-export const getAuthService = (): IAuthService => (isMockMode() ? mockAuth : apiAuth);
+export const getAuthService = (): IAuthService => getMockBundle()?.auth ?? apiAuth;
 export const getAdminAuthService = (): IAdminAuthService =>
-  isMockMode() ? mockAdminAuth : apiAdminAuth;
+  getMockBundle()?.adminAuth ?? apiAdminAuth;
 
-export const getSettingsService = (): ISettingsService => (isMockMode() ? mockSettings : apiSettings);
+export const getSettingsService = (): ISettingsService => getMockBundle()?.settings ?? apiSettings;
 export const getAdminSettingsService = (): IAdminSettingsService =>
-  isMockMode() ? mockSettings : apiSettings;
+  getMockBundle()?.settings ?? apiSettings;
 
 export const getDashboardService = (): IDashboardService =>
-  isMockMode() ? mockDashboard : apiDashboard;
+  getMockBundle()?.dashboard ?? apiDashboard;
 
-export const getMediaService = (): IMediaService => (isMockMode() ? mockMedia : apiMedia);
-export const getWishlistService = (): IWishlistService => (isMockMode() ? mockWishlist : apiWishlist);
+export const getMediaService = (): IMediaService => getMockBundle()?.media ?? apiMedia;
+export const getWishlistService = (): IWishlistService => getMockBundle()?.wishlist ?? apiWishlist;
 export const getAdminCustomerService = (): IAdminCustomerService =>
-  isMockMode() ? mockCustomer : apiCustomer;
+  getMockBundle()?.customer ?? apiCustomer;
 
-export const getReviewService = (): IReviewService => (isMockMode() ? mockReview : apiReview);
+export const getReviewService = (): IReviewService => getMockBundle()?.review ?? apiReview;
 export const getAdminReviewService = (): IAdminReviewService =>
-  isMockMode() ? mockAdminReview : apiAdminReview;
+  getMockBundle()?.adminReview ?? apiAdminReview;
+
+export const getCertificateService = (): ICertificateService =>
+  getMockBundle()?.certificate ?? apiCertificate;
+export const getAdminCertificateService = (): IAdminCertificateService =>
+  getMockBundle()?.certificate ?? apiCertificate;
+
+export const getBotanicalService = (): IBotanicalService =>
+  getMockBundle()?.botanical ?? apiBotanical;
+export const getAdminBotanicalService = (): IAdminBotanicalService =>
+  getMockBundle()?.botanical ?? apiBotanical;
+
+export const getDoctorProfileService = (): IDoctorProfileService =>
+  getMockBundle()?.doctorProfile ?? apiDoctorProfile;
+export const getAdminDoctorProfileService = (): IAdminDoctorProfileService =>
+  getMockBundle()?.doctorProfile ?? apiDoctorProfile;
+
+export const getShippingService = (): IShippingService => apiShipping;
+export const getAdminShippingService = (): IAdminShippingService => apiShipping;
+export const getWhatsAppAdminService = (): IWhatsAppAdminService => apiWhatsAppAdmin;

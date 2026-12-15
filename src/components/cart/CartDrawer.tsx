@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, ShoppingBag, Tag, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useProducts, useSettings } from '../../hooks';
+import { useProducts } from '../../hooks';
 import { useCartStore, useUIStore } from '../../stores';
 import { formatPrice } from '../../utils';
 import { Button, Drawer, EmptyState } from '../ui';
@@ -27,13 +27,9 @@ export const CartDrawer: React.FC = () => {
   const removeCoupon = useCartStore((s) => s.removeCoupon);
 
   const { data: productsRes } = useProducts({ perPage: 100 }, isOpen || items.length > 0);
-  const { data: settings } = useSettings();
   const [couponInput, setCouponInput] = useState('');
 
   const productMap = new Map(productsRes?.data.map((p) => [p.id, p]) ?? []);
-
-  const freeThreshold = settings?.freeShippingThresholdPaise ?? 49900;
-  const remainingForFree = Math.max(0, freeThreshold - (subtotalPaise - couponDiscountPaise));
 
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,17 +65,6 @@ export const CartDrawer: React.FC = () => {
         </div>
       ) : (
         <div className="flex flex-col h-full">
-          {/* Free shipping progress */}
-          <div className="px-5 py-2.5 bg-cream border-b border-border text-xs text-primary font-medium">
-            {remainingForFree === 0 ? (
-              <span>You unlocked FREE standard shipping!</span>
-            ) : (
-              <span>
-                Add <strong>{formatPrice(remainingForFree)}</strong> more for FREE shipping
-              </span>
-            )}
-          </div>
-
           <div className="flex-1 overflow-y-auto px-5 py-2">
             {items.map((item) => (
               <CartItemRow
@@ -116,11 +101,11 @@ export const CartDrawer: React.FC = () => {
                   type="text"
                   value={couponInput}
                   onChange={(e) => setCouponInput(e.target.value)}
-                  placeholder="Coupon code (e.g. WELCOME10)"
+                  placeholder="Enter offer code"
                   className="flex-1 h-9 rounded-lg border border-border bg-white px-3 text-xs focus:outline-none focus:ring-2 focus:ring-primary/25"
                 />
                 <Button type="submit" size="sm" variant="outline" loading={isLoading}>
-                  Apply
+                  Apply Code
                 </Button>
               </form>
             )}

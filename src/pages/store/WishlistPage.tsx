@@ -59,7 +59,7 @@ export const WishlistPage: React.FC = () => {
                       <ProductVisual
                         name={item.name}
                         categoryId={item.categoryId}
-                        variantLabel={defVar?.name}
+                        variantLabel={defVar?.name?.trim() || undefined}
                       />
                     </div>
                   )}

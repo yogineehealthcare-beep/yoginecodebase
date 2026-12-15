@@ -11,7 +11,7 @@ import { getAdminOrderService } from '../../services';
 import type { FulfillmentStatus, RefundStatus } from '../../types';
 import {
   ALLOWED_STATUS_TRANSITIONS, formatDateTime, formatPrice, FULFILLMENT_LABELS,
-  PAYMENT_STATUS_LABELS, REFUND_STATUS_LABELS,
+  getOrderPaymentLabel, normalizeFulfillmentStatus, PAYMENT_STATUS_LABELS, REFUND_STATUS_LABELS,
 } from '../../utils';
 
 export const AdminOrderDetailPage: React.FC = () => {
@@ -27,6 +27,8 @@ export const AdminOrderDetailPage: React.FC = () => {
   const [nextStatus, setNextStatus] = useState<FulfillmentStatus | ''>('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [cancelResponse, setCancelResponse] = useState('');
+  const [reviewingCancel, setReviewingCancel] = useState(false);
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['admin', 'order', id] });
@@ -48,15 +50,14 @@ export const AdminOrderDetailPage: React.FC = () => {
     return <EmptyState title="Order not found" />;
   }
 
-  const allowedNext = ALLOWED_STATUS_TRANSITIONS[order.fulfillmentStatus] ?? [];
+  const normalizedStatus = normalizeFulfillmentStatus(order.fulfillmentStatus);
+  const allowedNext = ALLOWED_STATUS_TRANSITIONS[normalizedStatus] ?? [];
 
-  const handleStatusUpdate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!nextStatus) return toast.error('Select a target fulfillment status');
+  const handleQuickStatus = async (target: FulfillmentStatus, customNote?: string) => {
     setSaving(true);
     try {
-      await getAdminOrderService().updateStatus(order.id, nextStatus, note);
-      toast.success(`Order updated to ${FULFILLMENT_LABELS[nextStatus]}`);
+      await getAdminOrderService().updateStatus(order.id, target, customNote ?? note);
+      toast.success(`Order updated to ${FULFILLMENT_LABELS[target]}`);
       setNextStatus('');
       setNote('');
       await refresh();
@@ -65,6 +66,12 @@ export const AdminOrderDetailPage: React.FC = () => {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nextStatus) return toast.error('Select a target fulfillment status');
+    await handleQuickStatus(nextStatus);
   };
 
   const markCodPaid = async () => {
@@ -81,6 +88,25 @@ export const AdminOrderDetailPage: React.FC = () => {
     await getAdminOrderService().updateRefundStatus(order.id, status);
     toast.success(`Refund status set to ${REFUND_STATUS_LABELS[status]}`);
     await refresh();
+  };
+
+  const handleCancelDecision = async (decision: 'approve' | 'reject') => {
+    setReviewingCancel(true);
+    try {
+      if (decision === 'approve') {
+        await getAdminOrderService().approveCancellationRequest(order.id, cancelResponse);
+        toast.success('Cancellation request approved and order cancelled.');
+      } else {
+        await getAdminOrderService().rejectCancellationRequest(order.id, cancelResponse);
+        toast.success('Cancellation request rejected.');
+      }
+      setCancelResponse('');
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to process cancellation request');
+    } finally {
+      setReviewingCancel(false);
+    }
   };
 
   return (
@@ -105,8 +131,18 @@ export const AdminOrderDetailPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={order.paymentStatus === 'paid' ? 'success' : 'warning'}>
-            Payment: {PAYMENT_STATUS_LABELS[order.paymentStatus]}
+          <Badge
+            variant={
+              order.paymentStatus === 'paid'
+                ? 'success'
+                : order.paymentStatus === 'failed'
+                  ? 'error'
+                  : order.paymentStatus === 'refunded'
+                    ? 'info'
+                    : 'warning'
+            }
+          >
+            Payment: {getOrderPaymentLabel(order)}
           </Badge>
           {order.paymentMethod === 'cod' && order.paymentStatus === 'pending' && (
             <Button
@@ -120,49 +156,154 @@ export const AdminOrderDetailPage: React.FC = () => {
           )}
           {order.paymentMethod === 'razorpay' && (
             <span className="inline-flex items-center gap-1 text-xs text-text-secondary bg-gray-100 px-2.5 py-1 rounded-full">
-              <Lock className="h-3 w-3" /> Razorpay verified by backend
+              <Lock className="h-3 w-3" />{' '}
+              {order.paymentStatus === 'paid'
+                ? `Razorpay verified${order.paymentMode ? ` (${order.paymentMode})` : ''}`
+                : `Razorpay (${PAYMENT_STATUS_LABELS[order.paymentStatus]})`}
             </span>
           )}
         </div>
       </div>
 
+      {order.cancellationRequest && (
+        <div
+          className={`border rounded-xl p-5 space-y-3 ${
+            order.cancellationRequest.status === 'requested'
+              ? 'bg-amber-50/70 border-amber-200'
+              : order.cancellationRequest.status === 'approved'
+                ? 'bg-red-50/60 border-red-200'
+                : 'bg-gray-50 border-border'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold font-sans text-text-primary">
+              Customer Cancellation Request
+            </h2>
+            <Badge
+              variant={
+                order.cancellationRequest.status === 'requested'
+                  ? 'warning'
+                  : order.cancellationRequest.status === 'approved'
+                    ? 'error'
+                    : 'info'
+              }
+            >
+              {order.cancellationRequest.statusLabel}
+            </Badge>
+          </div>
+          <p className="text-sm text-text-primary">
+            <strong>Customer Reason:</strong> {order.cancellationRequest.reason}
+          </p>
+          <p className="text-xs text-text-secondary">
+            Requested on {formatDateTime(order.cancellationRequest.requestedAt)}
+          </p>
+          {order.cancellationRequest.adminResponse && (
+            <p className="text-sm text-text-secondary">
+              <strong>Admin Response:</strong> {order.cancellationRequest.adminResponse}
+            </p>
+          )}
+          {order.cancellationRequest.status === 'requested' && (
+            <div className="pt-2 border-t border-amber-200/70 space-y-3">
+              <Textarea
+                label="Admin Decision Note (visible to customer)"
+                rows={2}
+                placeholder="Optional note explaining approval or rejection..."
+                value={cancelResponse}
+                onChange={(e) => setCancelResponse(e.target.value)}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  loading={reviewingCancel}
+                  onClick={() => void handleCancelDecision('approve')}
+                >
+                  Approve Cancellation
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={reviewingCancel}
+                  onClick={() => void handleCancelDecision('reject')}
+                >
+                  Reject Request
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Manual Status Progression Control */}
+        {/* Manual Status Progression Control (Synchronized with WhatsApp) */}
         <div className="lg:col-span-6 bg-white border border-border rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-bold font-sans">Update Fulfillment Status</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold font-sans">Update Fulfillment Status</h2>
+            {order.lastStatusActorType && (
+              <span className="text-[11px] text-text-secondary bg-cream px-2 py-0.5 rounded-full border border-border">
+                Last via {order.lastStatusActorType === 'whatsapp_admin' ? 'WhatsApp' : 'Dashboard'}
+              </span>
+            )}
+          </div>
+          {order.estimatedDelivery && (
+            <p className="text-xs text-text-secondary">
+              DTDC Delivery Estimate: <strong className="text-text-primary">{order.estimatedDelivery}</strong>
+              {order.shippingTariffLabel ? ` (${order.shippingTariffLabel})` : ''}
+            </p>
+          )}
           {allowedNext.length === 0 ? (
             <p className="text-sm text-text-secondary">
-              This order is in a terminal fulfillment state ({FULFILLMENT_LABELS[order.fulfillmentStatus]}).
+              This order is in a terminal fulfillment state ({FULFILLMENT_LABELS[normalizedStatus]}).
             </p>
           ) : (
-            <form onSubmit={handleStatusUpdate} className="space-y-3">
-              <Select
-                label="Next Status"
-                placeholder="Choose status..."
-                value={nextStatus}
-                onChange={(e) => setNextStatus(e.target.value as FulfillmentStatus)}
-                options={allowedNext.map((st) => ({
-                  value: st,
-                  label: FULFILLMENT_LABELS[st],
-                }))}
-              />
-              <Textarea
-                label="Customer-visible Note (optional)"
-                rows={2}
-                placeholder="e.g. Dispatched via India Post / Ready for local delivery..."
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              <Button type="submit" fullWidth loading={saving}>
-                Record Status Update
-              </Button>
-            </form>
+            <>
+              <div className="flex flex-wrap gap-2">
+                {allowedNext.map((st) => (
+                  <Button
+                    key={st}
+                    size="sm"
+                    variant={st === 'declined' || st === 'cancelled' ? 'danger' : 'outline'}
+                    disabled={saving}
+                    onClick={() => void handleQuickStatus(st)}
+                  >
+                    {st === 'accepted'
+                      ? 'Accept Order'
+                      : st === 'declined'
+                        ? 'Decline Order'
+                        : FULFILLMENT_LABELS[st]}
+                  </Button>
+                ))}
+              </div>
+              <form onSubmit={handleStatusUpdate} className="space-y-3 pt-2 border-t border-border">
+                <Select
+                  label="Or choose status with custom note"
+                  placeholder="Choose status..."
+                  value={nextStatus}
+                  onChange={(e) => setNextStatus(e.target.value as FulfillmentStatus)}
+                  options={allowedNext.map((st) => ({
+                    value: st,
+                    label: FULFILLMENT_LABELS[st],
+                  }))}
+                />
+                <Textarea
+                  label="Customer-visible Note (optional)"
+                  rows={2}
+                  placeholder="e.g. Dispatched via DTDC B2C Smart Express..."
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                <Button type="submit" fullWidth loading={saving}>
+                  Record Status Update
+                </Button>
+              </form>
+            </>
           )}
 
           {/* Separate Refund Status Control */}
-          {(order.fulfillmentStatus === 'cancelled' ||
-            order.fulfillmentStatus === 'return_requested' ||
-            order.fulfillmentStatus === 'returned' ||
+          {(normalizedStatus === 'declined' ||
+            normalizedStatus === 'cancelled' ||
+            normalizedStatus === 'return_requested' ||
+            normalizedStatus === 'returned' ||
             (order.refundStatus && order.refundStatus !== 'none')) && (
             <div className="border-t border-border pt-4 space-y-2">
               <Select
@@ -223,6 +364,40 @@ export const AdminOrderDetailPage: React.FC = () => {
               <span>{formatPrice(order.totalPaise)}</span>
             </div>
           </div>
+
+          {order.paymentMethod === 'razorpay' && (
+            <div className="border-t border-border pt-3 text-xs space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-text-secondary">Gateway Mode</span>
+                <span className="font-semibold uppercase">
+                  {order.paymentMode ?? 'test'}
+                </span>
+              </div>
+              {order.razorpayOrderId && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-text-secondary">Razorpay Order ID</span>
+                  <span className="font-mono break-all text-right">{order.razorpayOrderId}</span>
+                </div>
+              )}
+              {order.razorpayPaymentId && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-text-secondary">Razorpay Payment ID</span>
+                  <span className="font-mono break-all text-right">{order.razorpayPaymentId}</span>
+                </div>
+              )}
+              {order.paymentCapturedAt && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-text-secondary">Captured At</span>
+                  <span className="text-right">{formatDateTime(order.paymentCapturedAt)}</span>
+                </div>
+              )}
+              {order.paymentFailureReason && order.paymentStatus !== 'paid' && (
+                <div className="rounded-lg bg-red-50 border border-red-200 px-2.5 py-1.5 text-red-800">
+                  Failure reason: {order.paymentFailureReason}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

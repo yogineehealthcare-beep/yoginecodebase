@@ -14,6 +14,7 @@ class ProductVariant extends Model
         'mrp_paise',
         'price_paise',
         'stock',
+        'weight_grams',
         'is_default',
     ];
 
@@ -23,6 +24,7 @@ class ProductVariant extends Model
             'mrp_paise' => 'integer',
             'price_paise' => 'integer',
             'stock' => 'integer',
+            'weight_grams' => 'integer',
             'is_default' => 'boolean',
         ];
     }
@@ -34,13 +36,19 @@ class ProductVariant extends Model
 
     public function toApiArray(): array
     {
+        $mrpPaise = (int) $this->mrp_paise;
+        $pricePaise = (int) $this->price_paise;
+        $cleanName = $this->name !== null ? trim((string) $this->name) : '';
+
         return [
             'id' => (string) $this->id,
-            'name' => $this->name,
+            'name' => $cleanName !== '' ? $cleanName : null,
             'sku' => $this->sku,
-            'mrpPaise' => (int) $this->mrp_paise,
-            'pricePaise' => (int) $this->price_paise,
+            'mrpPaise' => $mrpPaise,
+            'pricePaise' => $pricePaise,
+            'discountPercent' => Product::computeDiscountPercent($mrpPaise, $pricePaise),
             'stock' => (int) $this->stock,
+            'weightGrams' => $this->weight_grams !== null ? (int) $this->weight_grams : null,
             'isDefault' => (bool) $this->is_default,
         ];
     }

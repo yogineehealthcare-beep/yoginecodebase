@@ -16,6 +16,14 @@ interface AdvertisementSliderProps {
   variant?: 'hero' | 'promo';
   defaultDurationSeconds?: number;
   previewMode?: boolean;
+  previewViewport?: 'desktop' | 'mobile';
+  previewContainerSpec?: {
+    width: number;
+    height: number;
+    viewportWidth?: number;
+    objectFit?: string;
+  };
+  loading?: boolean;
 }
 
 const DEFAULT_HERO_SLIDE: Banner = {
@@ -86,11 +94,94 @@ function sanitizePublicMediaUrl(url?: string | null): string {
   return trimmed;
 }
 
+function appendBannerVersion(url: string, updatedAt?: string): string {
+  if (!url || !updatedAt || !url.includes('/storage/')) return url;
+  const ts = Date.parse(updatedAt);
+  if (!Number.isFinite(ts)) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}v=${ts}`;
+}
+
+function sampleHorizontalEdgeBackdrop(img: HTMLImageElement): React.CSSProperties | null {
+  try {
+    if (typeof window !== 'undefined' && window.innerWidth <= 700) return null;
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (!w || !h) return null;
+    const sw = 48;
+    const sh = 40;
+    const canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+
+    const sampleBandColor = (colStart: number, colEnd: number, rowStart: number, rowEnd: number) => {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let count = 0;
+      for (let y = rowStart; y <= rowEnd; y++) {
+        for (let x = colStart; x <= colEnd; x++) {
+          const idx = (y * sw + x) * 4;
+          r += data[idx];
+          g += data[idx + 1];
+          b += data[idx + 2];
+          count++;
+        }
+      }
+      const d = Math.max(1, count);
+      return `rgb(${Math.round(r / d)}, ${Math.round(g / d)}, ${Math.round(b / d)})`;
+    };
+
+    const topBand = [
+      sampleBandColor(0, 1, 0, 3),
+      sampleBandColor(Math.floor(sw * 0.45), Math.floor(sw * 0.55), 0, 3),
+      sampleBandColor(sw - 2, sw - 1, 0, 3),
+    ];
+    const botBand = [
+      sampleBandColor(0, 1, sh - 4, sh - 1),
+      sampleBandColor(Math.floor(sw * 0.45), Math.floor(sw * 0.55), sh - 4, sh - 1),
+      sampleBandColor(sw - 2, sw - 1, sh - 4, sh - 1),
+    ];
+
+    const bands: Array<[number, number, string]> = [
+      [0, 5, '0%'],
+      [8, 14, '28%'],
+      [16, 23, '52%'],
+      [25, 31, '76%'],
+      [34, 39, '100%'],
+    ];
+
+    const leftStops = bands.map(([r0, r1, pct]) => `${sampleBandColor(0, 1, r0, r1)} ${pct}`).join(', ');
+    const rightStops = bands.map(([r0, r1, pct]) => `${sampleBandColor(sw - 2, sw - 1, r0, r1)} ${pct}`).join(', ');
+
+    return {
+      backgroundImage: [
+        `linear-gradient(180deg, ${leftStops})`,
+        `linear-gradient(180deg, ${rightStops})`,
+        `linear-gradient(90deg, ${topBand[0]} 0%, ${topBand[1]} 50%, ${topBand[2]} 100%)`,
+        `linear-gradient(90deg, ${botBand[0]} 0%, ${botBand[1]} 50%, ${botBand[2]} 100%)`,
+      ].join(', '),
+      backgroundSize: '20% 100%, 20% 100%, 100% 50%, 100% 50%',
+      backgroundPosition: 'left top, right top, center top, center bottom',
+      backgroundRepeat: 'no-repeat',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
   banners,
   variant = 'hero',
   defaultDurationSeconds = 7,
   previewMode = false,
+  previewViewport,
+  previewContainerSpec,
+  loading = false,
 }) => {
   const slides = useMemo(() => (banners.length > 0 ? banners : [DEFAULT_HERO_SLIDE]), [banners]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -99,6 +190,15 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
   const [isVideoPaused, setIsVideoPaused] = useState(false);
   const [videoErrors, setVideoErrors] = useState<Record<string, boolean>>({});
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
+  const [slideEdgeBgs, setSlideEdgeBgs] = useState<Record<string, React.CSSProperties>>({});
+
+  const captureEdgeBackdrop = useCallback((key: string, img: HTMLImageElement) => {
+    const styleObj = sampleHorizontalEdgeBackdrop(img);
+    if (!styleObj) return;
+    setSlideEdgeBgs((prev) =>
+      prev[key]?.backgroundImage === styleObj.backgroundImage ? prev : { ...prev, [key]: styleObj },
+    );
+  }, []);
 
   const videoRefs = useRef<Map<number, HTMLVideoElement>>(new Map());
   const timerRef = useRef<number | null>(null);
@@ -260,6 +360,18 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
     touchEndX.current = null;
   };
 
+  if (loading && banners.length === 0) {
+    return variant === 'promo' ? null : (
+      <section className="hero" aria-label="Featured banner loading">
+        <div
+          className="hero-media-frame animate-pulse"
+          style={{ minHeight: '280px', backgroundColor: '#efeae0' }}
+          aria-hidden="true"
+        />
+      </section>
+    );
+  }
+
   // ── Banner 2: Mid-Page Promotional Carousel ──────────────────────────
   if (variant === 'promo') {
     return (
@@ -287,8 +399,14 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
               const hasVideo = slide.mediaType === 'video' && Boolean(safeVideo) && !videoErrors[key];
               const focal = slide.focalPoint && slide.focalPoint !== 'center center' ? slide.focalPoint : undefined;
               const fallbackImg = '/assets/products/yoginee-bhringa-hair-oil-botanical.webp';
-              const safeDesktop = sanitizePublicMediaUrl(slide.desktopImageUrl ?? slide.desktopImage) || fallbackImg;
-              const safeMobile = sanitizePublicMediaUrl(slide.mobileImageUrl ?? slide.mobileImage) || safeDesktop;
+              const safeDesktop = appendBannerVersion(
+                sanitizePublicMediaUrl(slide.desktopImageUrl ?? slide.desktopImage) || fallbackImg,
+                slide.updatedAt,
+              );
+              const safeMobile = appendBannerVersion(
+                sanitizePublicMediaUrl(slide.mobileImageUrl ?? slide.mobileImage) || safeDesktop,
+                slide.updatedAt,
+              );
               const imgError = Boolean(imageErrors[`promo-${key}`]);
 
               const targetLink = (slide.buttonLink || '/shop').trim() || '/shop';
@@ -321,18 +439,33 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
                   onError={() => handleVideoError(key, safeVideo)}
                   style={focal ? { objectPosition: focal } : undefined}
                 />
+              ) : previewViewport === 'mobile' ? (
+                <img
+                  src={imgError ? fallbackImg : safeMobile}
+                  alt={accessiblePromoLabel}
+                  loading={idx === 0 ? 'eager' : 'lazy'}
+                  onError={() => handleImageError(`promo-${key}`, safeMobile)}
+                  style={{
+                    objectFit: (previewContainerSpec?.objectFit as React.CSSProperties['objectFit']) || 'contain',
+                    objectPosition: 'center center',
+                    backgroundColor: '#eae5dc',
+                  }}
+                />
               ) : (
                 <picture>
-                  <source
-                    media="(max-width: 700px)"
-                    srcSet={imgError ? fallbackImg : safeMobile}
-                  />
+                  {previewViewport !== 'desktop' && (
+                    <source
+                      media="(max-width: 700px)"
+                      srcSet={imgError ? fallbackImg : safeMobile}
+                    />
+                  )}
                   <img
                     src={imgError ? fallbackImg : safeDesktop}
                     alt={accessiblePromoLabel}
                     loading={idx === 0 ? 'eager' : 'lazy'}
+                    onLoad={(e) => captureEdgeBackdrop(`promo-${key}`, e.currentTarget)}
                     onError={() => handleImageError(`promo-${key}`, safeDesktop)}
-                    style={focal ? { objectPosition: focal } : undefined}
+                    style={{ objectFit: 'contain', objectPosition: 'center center' }}
                   />
                 </picture>
               );
@@ -346,7 +479,10 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
                   aria-roledescription="slide"
                   aria-label={`${idx + 1} of ${slides.length}`}
                 >
-                  <div className="promo-slide">
+                  <div
+                    className="promo-slide"
+                    style={slideEdgeBgs[`promo-${key}`]}
+                  >
                     {isExternalLink ? (
                       <a
                         className="promo-media-link"
@@ -465,17 +601,36 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
   };
 
   return (
-    <section
-      className="hero hero-slider"
-      style={previewMode ? { minHeight: '540px', height: '540px' } : undefined}
-      aria-roledescription="carousel"
-      aria-label="Featured Yoginee Rituals"
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
-      onKeyDown={handleKeyDown}
-      tabIndex={0}
+    <div
+      className="hero-frame"
+      style={
+        previewViewport === 'mobile' && previewContainerSpec?.viewportWidth
+          ? { maxWidth: `${previewContainerSpec.viewportWidth}px`, margin: '0 auto', padding: 0 }
+          : undefined
+      }
     >
+      <section
+        className="hero hero-slider"
+        style={
+          previewMode && previewContainerSpec?.width && previewContainerSpec?.height
+            ? {
+                aspectRatio: `${previewContainerSpec.width} / ${previewContainerSpec.height}`,
+                height: 'auto',
+                minHeight: 0,
+                ...(previewViewport === 'mobile'
+                  ? { borderRadius: 0, backgroundColor: '#eae5dc' }
+                  : {}),
+              }
+            : undefined
+        }
+        aria-roledescription="carousel"
+        aria-label="Featured Yoginee Rituals"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onKeyDown={handleKeyDown}
+        tabIndex={0}
+      >
       <div className="hero-slides-stack">
         {slides.map((slide, idx) => {
           const key = getSlideKey(slide, idx);
@@ -485,9 +640,17 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
           const customFocal =
             slide.focalPoint && slide.focalPoint !== 'center center' ? slide.focalPoint : undefined;
           const fallbackDesktop = '/assets/banners/campaign-brand-hero-desktop.webp';
-          const fallbackMobile = '/assets/banners/campaign-brand-hero-mobile.webp';
-          const safeDesktop = sanitizePublicMediaUrl(slide.desktopImageUrl ?? slide.desktopImage) || fallbackDesktop;
-          const safeMobile = sanitizePublicMediaUrl(slide.mobileImageUrl ?? slide.mobileImage) || safeDesktop || fallbackMobile;
+          const fallbackMobile = '/assets/banners/campaign-brand-hero-desktop.webp';
+          const safeDesktop = appendBannerVersion(
+            sanitizePublicMediaUrl(slide.desktopImageUrl ?? slide.desktopImage) || fallbackDesktop,
+            slide.updatedAt,
+          );
+          const rawSafeMobile = sanitizePublicMediaUrl(slide.mobileImageUrl ?? slide.mobileImage);
+          const isBuiltInPortraitMobile =
+            rawSafeMobile.startsWith('/assets/banners/campaign-') && rawSafeMobile.endsWith('-mobile.webp');
+          const safeMobile = isBuiltInPortraitMobile
+            ? safeDesktop
+            : appendBannerVersion(rawSafeMobile || safeDesktop || fallbackMobile, slide.updatedAt);
           const heroImgError = Boolean(imageErrors[`hero-${key}`]);
           const targetLink = (slide.buttonLink || '/shop').trim() || '/shop';
           const isExternalLink = /^https?:\/\//i.test(targetLink);
@@ -508,21 +671,34 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
               onError={() => handleVideoError(key, safeVideo)}
               style={customFocal ? { objectPosition: customFocal } : undefined}
             />
+          ) : previewViewport === 'mobile' ? (
+            <img
+              src={heroImgError ? fallbackMobile : safeMobile}
+              alt={accessibleLabel}
+              fetchPriority={idx === 0 ? 'high' : 'auto'}
+              loading={idx === 0 ? 'eager' : 'lazy'}
+              onError={() => handleImageError(`hero-${key}`, safeMobile)}
+              style={{
+                objectFit: (previewContainerSpec?.objectFit as React.CSSProperties['objectFit']) || 'contain',
+                objectPosition: 'center center',
+              }}
+            />
           ) : (
             <picture>
-              <source
-                media="(max-width: 700px)"
-                srcSet={heroImgError ? fallbackMobile : safeMobile}
-              />
+              {previewViewport !== 'desktop' && (
+                <source
+                  media="(max-width: 700px)"
+                  srcSet={heroImgError ? fallbackMobile : safeMobile}
+                />
+              )}
               <img
                 src={heroImgError ? fallbackDesktop : safeDesktop}
-                width={1472}
-                height={640}
                 alt={accessibleLabel}
                 fetchPriority={idx === 0 ? 'high' : 'auto'}
                 loading={idx === 0 ? 'eager' : 'lazy'}
+                onLoad={(e) => captureEdgeBackdrop(`hero-${key}`, e.currentTarget)}
                 onError={() => handleImageError(`hero-${key}`, safeDesktop)}
-                style={customFocal ? { objectPosition: customFocal } : undefined}
+                style={{ objectFit: 'contain', objectPosition: 'center center' }}
               />
             </picture>
           );
@@ -531,6 +707,7 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
             <div
               key={key}
               className={`hero-slide ${isCurrent ? 'is-active' : ''}`}
+              style={slideEdgeBgs[`hero-${key}`]}
               aria-hidden={!isCurrent}
               role="group"
               aria-roledescription="slide"
@@ -573,14 +750,14 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
           <Play size={16} fill="currentColor" /> Play Video
         </button>
       )}
+      </section>
 
-      {/* Subtle centered carousel controls only when multiple slides exist */}
+      {/* Compact slider controls positioned cleanly below the banner image */}
       {slides.length > 1 && (
         <div
           className="hero-controls-bar"
           role="region"
           aria-label="Hero slide controls"
-          onClick={(e) => e.stopPropagation()}
         >
           <button
             type="button"
@@ -588,10 +765,10 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
             onClick={prevSlide}
             aria-label="Previous hero slide"
           >
-            <ChevronLeft size={16} />
+            <ChevronLeft size={14} />
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} role="tablist" aria-label="Hero slide indicators">
+          <div className="hero-controls-dots" role="tablist" aria-label="Hero slide indicators">
             {slides.map((_, dotIdx) => (
               <button
                 key={dotIdx}
@@ -611,7 +788,7 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
             onClick={nextSlide}
             aria-label="Next hero slide"
           >
-            <ChevronRight size={16} />
+            <ChevronRight size={14} />
           </button>
 
           <button
@@ -621,10 +798,10 @@ export const AdvertisementSlider: React.FC<AdvertisementSliderProps> = ({
             aria-label={isPaused || isVideoPaused ? 'Resume slideshow' : 'Pause slideshow'}
             title={isPaused || isVideoPaused ? 'Resume slideshow' : 'Pause slideshow'}
           >
-            {isPaused || isVideoPaused ? <Play size={13} /> : <Pause size={13} />}
+            {isPaused || isVideoPaused ? <Play size={12} /> : <Pause size={12} />}
           </button>
         </div>
       )}
-    </section>
+    </div>
   );
 };

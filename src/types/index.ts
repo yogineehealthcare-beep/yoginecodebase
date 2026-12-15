@@ -14,16 +14,38 @@ export type UUID = string;
 // ── Product ─────────────────────────────────
 export interface ProductVariant {
   id: string;
-  name: string;
+  name?: string | null;
   sku: string;
   mrpPaise: Paise;
   pricePaise: Paise;
+  discountPercent?: number;
   stock: number;
+  weightGrams?: number | null;
   isDefault?: boolean;
 }
 
 export type ProductStatus = 'published' | 'draft' | 'archived';
 export type ProductBadge = 'new' | 'bestseller' | 'limited' | 'sale' | '';
+export type ProductMediaType = 'image' | 'video';
+
+export interface ProductMediaItem {
+  id: string;
+  type: ProductMediaType;
+  url: string;
+  sortOrder: number;
+  isEnabled: boolean;
+  isPrimary?: boolean;
+}
+
+export interface ProductCertificate {
+  enabled: boolean;
+  title: string;
+  authority?: string;
+  number: string;
+  issueDate?: string;
+  filePath?: string | null;
+  fileUrl?: string | null;
+}
 
 export interface Product {
   id: string;
@@ -39,15 +61,23 @@ export interface Product {
   additionalDetails?: string;
   mrpPaise: Paise;
   pricePaise: Paise;
+  discountPercent?: number;
   stock: number;
+  weightGrams?: number | null;
   lowStockThreshold: number;
   variants: ProductVariant[];
   images: string[];
+  desktopCardImage?: string | null;
+  mobileCardImage?: string | null;
+  desktopCardImagePath?: string | null;
+  mobileCardImagePath?: string | null;
   videoUrl?: string;
+  mediaItems?: ProductMediaItem[];
   badge: ProductBadge;
   isFeatured: boolean;
   isBestSeller: boolean;
   status: ProductStatus;
+  certificate?: ProductCertificate | null;
   averageRating?: number;
   reviewCount?: number;
   createdAt: ISO8601;
@@ -86,6 +116,11 @@ export interface Banner {
   mobileImage: string;
   desktopImageUrl?: string;
   mobileImageUrl?: string;
+  desktopBackupImagePath?: string | null;
+  desktopBackupImage?: string | null;
+  mobileBackupImagePath?: string | null;
+  mobileBackupImage?: string | null;
+  adaptationReport?: Record<string, unknown> | null;
   videoUrl?: string;
   posterImage?: string;
   focalPoint?: string;
@@ -155,11 +190,15 @@ export interface Coupon {
 // ── Order ───────────────────────────────────
 export type FulfillmentStatus =
   | 'placed'
+  | 'accepted'
   | 'confirmed'
   | 'packed'
+  | 'dispatched'
   | 'shipped'
+  | 'reached_nearest_hub'
   | 'out_for_delivery'
   | 'delivered'
+  | 'declined'
   | 'cancelled'
   | 'return_requested'
   | 'returned';
@@ -184,7 +223,24 @@ export interface StatusHistoryEntry {
   toStatus: FulfillmentStatus;
   timestamp: ISO8601;
   note?: string;
+  actorType?: 'admin_dashboard' | 'whatsapp_admin' | 'customer' | 'system';
+  actorLabel?: string;
   adminId?: string;
+}
+
+export type CancellationRequestStatus = 'requested' | 'approved' | 'rejected';
+
+export interface OrderCancellationRequest {
+  id: string;
+  orderId: string;
+  customerId: string;
+  reason: string;
+  status: CancellationRequestStatus;
+  statusLabel: string;
+  adminResponse?: string | null;
+  reviewedByAdminId?: string | null;
+  requestedAt: ISO8601;
+  reviewedAt?: ISO8601 | null;
 }
 
 export interface Order {
@@ -194,6 +250,9 @@ export interface Order {
   items: OrderItem[];
   subtotalPaise: Paise;
   shippingPaise: Paise;
+  shippingTariffCode?: string;
+  shippingTariffLabel?: string;
+  estimatedDelivery?: string;
   codChargePaise?: Paise;
   couponCode?: string;
   couponDiscountPaise: Paise;
@@ -203,27 +262,119 @@ export interface Order {
   refundStatus?: RefundStatus;
   refundNote?: string;
   fulfillmentStatus: FulfillmentStatus;
+  isConfirmed?: boolean;
+  checkoutSource?: 'cart' | 'buy_now';
   statusHistory: StatusHistoryEntry[];
   shippingAddress: Address;
+  whatsappOptIn?: boolean;
+  whatsappPhone?: string;
+  acceptedAt?: ISO8601;
+  declinedAt?: ISO8601;
+  declineReason?: string;
+  lastStatusActorType?: string;
+  lastStatusActorLabel?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
+  paymentMode?: 'test' | 'live';
+  paymentCapturedAt?: ISO8601;
+  paymentWindowExpiresAt?: ISO8601;
+  paymentFailureReason?: string;
+  cancellationRequest?: OrderCancellationRequest | null;
   isDemoOrder?: boolean;
   createdAt: ISO8601;
   updatedAt: ISO8601;
 }
 
+export type ShippingTariffCode = 'city' | 'regional' | 'zonal' | 'metro' | 'roi' | 'special';
+export type ShippingEstimateGroup = 'kolhapur_sangli_satara' | 'rest_of_maharashtra' | 'outside_maharashtra';
+
+export interface ShippingTariff {
+  id: string;
+  code: ShippingTariffCode;
+  label: string;
+  description: string;
+  first500gPaise: Paise;
+  additional500gPaise: Paise;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface ShippingPinRule {
+  id: string;
+  pinPattern: string;
+  district: string;
+  state: string;
+  tariffCode: ShippingTariffCode;
+  estimateGroup: ShippingEstimateGroup;
+  estimatedDaysLabel: string;
+  notes: string;
+  isActive: boolean;
+  priority: number;
+}
+
+export interface ShippingQuote {
+  validPin: boolean;
+  pinCode: string;
+  courierName: string;
+  tariffCode: ShippingTariffCode;
+  tariffLabel: string;
+  baseShippingPaise: Paise;
+  surchargePaise: Paise;
+  taxPaise: Paise;
+  shippingPaise: Paise;
+  estimateGroup: ShippingEstimateGroup;
+  estimatedDelivery: string;
+  matchedDistrict: string;
+  matchedState: string;
+  matchedPinPattern?: string;
+}
+
+export interface WhatsAppAdminSettings {
+  enabled: boolean;
+  adminPhone: string;
+  sendCustomerUpdates: boolean;
+  templateLanguage: string;
+  adminOrderTemplate: string;
+  customerStatusTemplate: string;
+  apiConfigured: boolean;
+  verifyTokenConfigured: boolean;
+  appSecretConfigured: boolean;
+  apiVersion: string;
+  phoneNumberIdMasked: string;
+}
+
+export interface WhatsAppMessageLogItem {
+  id: string;
+  orderId: string | null;
+  direction: 'outbound' | 'inbound';
+  recipientRole: 'admin' | 'customer';
+  recipientPhone: string | null;
+  messageType: string;
+  templateOrAction: string | null;
+  providerMessageId: string | null;
+  status: string;
+  errorMessage: string | null;
+  createdAt: ISO8601 | null;
+}
+
 // ── Customer / Auth ─────────────────────────
+export type AddressType = 'home' | 'office' | 'other';
+
 export interface Address {
   id?: string;
+  label?: string;
+  addressType?: AddressType;
   name: string;
   phone: string;
   email?: string;
   houseNumber: string;
   street: string;
   area: string;
+  landmark?: string;
   city: string;
   state: string;
   pinCode: string;
+  notes?: string;
   isDefault?: boolean;
 }
 
@@ -331,6 +482,7 @@ export interface Review {
   id: string;
   productId?: string;
   customerId?: string;
+  orderId?: string | null;
   customerEmail?: string;
   displayName: string;
   rating: number;
@@ -340,6 +492,7 @@ export interface Review {
   isFeatured: boolean;
   isPinned: boolean;
   isVerifiedBuyer?: boolean;
+  isVerifiedPurchase?: boolean;
   sortOrder: number;
   media: ReviewMedia[];
   moderatorId?: string;
@@ -347,6 +500,14 @@ export interface Review {
   adminNotes?: string;
   createdAt: ISO8601;
   updatedAt: ISO8601;
+}
+
+export interface ReviewEligibility {
+  authenticated: boolean;
+  eligible: boolean;
+  reason: 'login_required' | 'purchase_required' | 'already_reviewed' | 'product_not_found' | 'eligible';
+  productId?: string;
+  eligibleOrderId?: string | null;
 }
 
 export interface ReviewStats {
@@ -366,6 +527,87 @@ export interface ReviewsResponse {
   };
 }
 
+export interface StorefrontCmsConfig {
+  navigation?: {
+    homeLabel?: string;
+    allProductsLabel?: string;
+    hairRitualsLabel?: string;
+    wellnessLabel?: string;
+    ourStoryLabel?: string;
+    authenticityLabel?: string;
+    contactUsLabel?: string;
+    brandText?: string;
+    searchPlaceholder?: string;
+  };
+  botanicalsSection?: {
+    eyebrow?: string;
+    title?: string;
+    subtitle?: string;
+  };
+  dosageSection?: {
+    heading?: string;
+    applicationTitle?: string;
+    applicationBody?: string;
+    recommendedTitle?: string;
+    recommendedBody?: string;
+    guidanceTitle?: string;
+    guidanceBody?: string;
+    benefitsTitle?: string;
+    benefits?: string[];
+  };
+  certificatesSection?: {
+    eyebrow?: string;
+    title?: string;
+    subtitle?: string;
+  };
+  reviewsSection?: {
+    eyebrow?: string;
+    title?: string;
+    subtitle?: string;
+  };
+  principles?: Array<{
+    title: string;
+    subtitle: string;
+  }>;
+  philosophy?: {
+    eyebrow?: string;
+    title?: string;
+    body?: string;
+    ctaLabel?: string;
+  };
+  contactSection?: {
+    eyebrow?: string;
+    title?: string;
+    body?: string;
+    instagramHandle?: string;
+    instagramUrl?: string;
+    pharmacyTitle?: string;
+    pharmacyEyebrow?: string;
+    dispatchSchedule?: string;
+  };
+  contactChannels?: {
+    youtube?: { url: string; enabled: boolean; sortOrder: number };
+    instagram?: { url: string; enabled: boolean; sortOrder: number };
+    email?: { url: string; enabled: boolean; sortOrder: number };
+  };
+  businessAddresses?: {
+    officeLabel?: string;
+    officeAddress?: string;
+    officePin?: string;
+    pharmacyLabel?: string;
+    pharmacyName?: string;
+    pharmacyAddress?: string;
+  };
+  footer?: {
+    brandTitle?: string;
+    tagline?: string;
+    exploreHeading?: string;
+    helpHeading?: string;
+    copyrightText?: string;
+    closingNote?: string;
+  };
+}
+
 // ── Settings ────────────────────────────────
 export interface SiteSettings {
   businessName: string;
@@ -377,11 +619,15 @@ export interface SiteSettings {
   freeShippingThresholdPaise: Paise;
   codAvailable: boolean;
   codChargePaise: Paise;
+  shippingSurchargePaise?: Paise;
+  shippingTaxPercent?: number;
+  shippingEstimatesConfig?: Record<ShippingEstimateGroup, string> | null;
   promoText: string;
   announcementEnabled: boolean;
   contactEmail?: string;
   instagramUrl?: string;
   manufacturer?: string;
+  cmsConfig?: StorefrontCmsConfig | null;
 }
 
 // ── Pagination / API ────────────────────────
@@ -412,6 +658,7 @@ export interface DashboardStats {
   shippedOrders: number;
   deliveredOrders: number;
   cancelledOrders: number;
+  unconfirmedAttempts?: number;
   totalCustomers: number;
   totalProducts: number;
   activeProducts: number;
@@ -440,4 +687,55 @@ export interface AdminActivity {
   adminId: string;
   adminName: string;
   timestamp: ISO8601;
+}
+
+// ── Certificates & Achievements ─────────────
+export interface Certificate {
+  id: string;
+  title: string;
+  issuingOrganization: string;
+  issuedDate: string;
+  description: string;
+  imagePath?: string | null;
+  imageUrl?: string | null;
+  pdfPath?: string | null;
+  pdfUrl?: string | null;
+  sortOrder: number;
+  isPublished: boolean;
+  createdAt: ISO8601;
+  updatedAt: ISO8601;
+}
+
+// ── Potent Botanicals & Doctor Profile ──────
+export interface BotanicalIngredient {
+  id: string;
+  name: string;
+  scientificName: string;
+  partUsed?: string;
+  quantity?: string;
+  tagline: string;
+  description: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: ISO8601;
+  updatedAt: ISO8601;
+}
+
+export interface DoctorProfile {
+  id: string;
+  sectionHeading: string;
+  introText: string;
+  fullName: string;
+  designation: string;
+  qualifications: string;
+  specializations: string;
+  experience: string;
+  biography: string;
+  formulationRole: string;
+  credentials: string;
+  photoPath?: string | null;
+  photoUrl?: string | null;
+  isVisible: boolean;
+  createdAt: ISO8601;
+  updatedAt: ISO8601;
 }

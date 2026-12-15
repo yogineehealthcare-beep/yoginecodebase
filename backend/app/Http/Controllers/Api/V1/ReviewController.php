@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Customer;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\Review;
 use App\Models\ReviewMedia;
@@ -10,8 +12,6 @@ use App\Services\ProfanityFilterService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 
 class ReviewController extends Controller
 {
@@ -33,10 +33,9 @@ class ReviewController extends Controller
             $query->where('is_featured', true);
         }
 
-        // Aggregate statistics for approved reviews
         $statsQuery = clone $query;
         $totalReviews = $statsQuery->count();
-        $averageRating = $totalReviews > 0 ? round((float) $statsQuery->avg('rating'), 1) : 4.8;
+        $averageRating = $totalReviews > 0 ? round((float) $statsQuery->avg('rating'), 1) : 0.0;
 
         $ratingDistribution = [
             5 => (clone $query)->where('rating', 5)->count(),
@@ -46,7 +45,6 @@ class ReviewController extends Controller
             1 => (clone $query)->where('rating', 1)->count(),
         ];
 
-        // Ordering: Pinned first, then Featured, then sort_order, then newest
         $query->orderByDesc('is_pinned')
             ->orderByDesc('is_featured')
             ->orderBy('sort_order')
@@ -71,49 +69,192 @@ class ReviewController extends Controller
         ]);
     }
 
+    private function resolveAuthenticatedCustomer(Request $request): ?Customer
+    {
+        $guardUser = Auth::guard('web')->user();
+        if ($guardUser instanceof Customer) {
+            return $guardUser;
+        }
+
+        $reqUser = $request->user();
+
+        return $reqUser instanceof Customer ? $reqUser : null;
+    }
+
+    public function eligibility(Request $request): JsonResponse
+    {
+        $customer = $this->resolveAuthenticatedCustomer($request);
+        if (! $customer) {
+            return response()->json([
+                'data' => [
+                    'authenticated' => false,
+                    'eligible' => false,
+                    'reason' => 'login_required',
+                    'eligibleOrderId' => null,
+                ],
+            ]);
+        }
+
+        $product = $this->resolveTargetProduct($request->query('productId') ?? $request->query('product_id'));
+        if (! $product) {
+            return response()->json([
+                'data' => [
+                    'authenticated' => true,
+                    'eligible' => false,
+                    'reason' => 'product_not_found',
+                    'eligibleOrderId' => null,
+                ],
+            ]);
+        }
+
+        $deliveredOrders = $this->findDeliveredOrdersForProduct($customer->id, $product->id);
+        if ($deliveredOrders->isEmpty()) {
+            return response()->json([
+                'data' => [
+                    'authenticated' => true,
+                    'eligible' => false,
+                    'reason' => 'purchase_required',
+                    'productId' => (string) $product->id,
+                    'eligibleOrderId' => null,
+                ],
+            ]);
+        }
+
+        $reviewedOrderIds = Review::where('customer_id', $customer->id)
+            ->where('product_id', $product->id)
+            ->whereNotNull('order_id')
+            ->where('status', '!=', 'rejected')
+            ->pluck('order_id')
+            ->all();
+
+        $unreviewedOrder = $deliveredOrders->first(
+            fn (Order $o) => ! in_array($o->id, $reviewedOrderIds, true)
+        );
+
+        if (! $unreviewedOrder) {
+            return response()->json([
+                'data' => [
+                    'authenticated' => true,
+                    'eligible' => false,
+                    'reason' => 'already_reviewed',
+                    'productId' => (string) $product->id,
+                    'eligibleOrderId' => null,
+                ],
+            ]);
+        }
+
+        return response()->json([
+            'data' => [
+                'authenticated' => true,
+                'eligible' => true,
+                'reason' => 'eligible',
+                'productId' => (string) $product->id,
+                'eligibleOrderId' => (string) $unreviewedOrder->id,
+            ],
+        ]);
+    }
+
     public function store(Request $request): JsonResponse
     {
+        $customer = $this->resolveAuthenticatedCustomer($request);
+        if (! $customer) {
+            return response()->json([
+                'message' => 'Authentication required. Please sign in to submit a review.',
+            ], 401);
+        }
+
         $validated = $request->validate([
             'productId' => 'nullable|integer|exists:products,id',
             'product_id' => 'nullable|integer|exists:products,id',
-            'displayName' => 'required|string|min:2|max:120',
+            'orderId' => 'nullable|integer|exists:orders,id',
+            'order_id' => 'nullable|integer|exists:orders,id',
+            'displayName' => 'nullable|string|min:2|max:120',
             'display_name' => 'nullable|string|min:2|max:120',
             'rating' => 'required|integer|min:1|max:5',
             'title' => 'required|string|min:3|max:191',
             'body' => 'required|string|min:10|max:2000',
             'media' => 'nullable|array|max:3',
-            'media.*' => 'file|mimes:jpeg,jpg,png,webp,mp4|max:20480', // max 20MB
+            'media.*' => 'file|mimes:jpeg,jpg,png,webp,mp4|max:20480',
         ]);
 
-        $displayName = trim((string) ($validated['displayName'] ?? $validated['display_name']));
+        $rawProductId = $validated['productId'] ?? $validated['product_id'] ?? null;
+        $product = $this->resolveTargetProduct($rawProductId);
+        if (! $product) {
+            return response()->json([
+                'message' => 'Product not found or unavailable for review.',
+            ], 404);
+        }
+
+        $requestedOrderId = $validated['orderId'] ?? $validated['order_id'] ?? null;
+        $deliveredOrders = $this->findDeliveredOrdersForProduct($customer->id, $product->id);
+
+        if ($requestedOrderId !== null) {
+            $matchingDelivered = $deliveredOrders->firstWhere('id', (int) $requestedOrderId);
+            if (! $matchingDelivered) {
+                return response()->json([
+                    'message' => 'Verified purchase required: Only customers who have received a delivered order containing this product can submit a review.',
+                ], 403);
+            }
+
+            $alreadyReviewed = Review::where('customer_id', $customer->id)
+                ->where('product_id', $product->id)
+                ->where('order_id', $matchingDelivered->id)
+                ->where('status', '!=', 'rejected')
+                ->exists();
+
+            if ($alreadyReviewed) {
+                return response()->json([
+                    'message' => 'You have already submitted a review for this product and order.',
+                ], 422);
+            }
+
+            $qualifyingOrder = $matchingDelivered;
+        } else {
+            if ($deliveredOrders->isEmpty()) {
+                return response()->json([
+                    'message' => 'Verified purchase required: Only customers who have received a delivered order containing this product can submit a review.',
+                ], 403);
+            }
+
+            $reviewedOrderIds = Review::where('customer_id', $customer->id)
+                ->where('product_id', $product->id)
+                ->whereNotNull('order_id')
+                ->where('status', '!=', 'rejected')
+                ->pluck('order_id')
+                ->all();
+
+            $qualifyingOrder = $deliveredOrders->first(
+                fn (Order $o) => ! in_array($o->id, $reviewedOrderIds, true)
+            );
+
+            if (! $qualifyingOrder) {
+                return response()->json([
+                    'message' => 'You have already submitted a review for your delivered order of this product.',
+                ], 422);
+            }
+        }
+
+        $displayName = trim((string) ($validated['displayName'] ?? $validated['display_name'] ?? $customer->name));
+        if (mb_strlen($displayName) < 2) {
+            $displayName = $customer->name;
+        }
         $title = trim((string) $validated['title']);
         $body = trim((string) $validated['body']);
         $rating = (int) $validated['rating'];
-        $productId = $validated['productId'] ?? $validated['product_id'] ?? null;
 
-        // Auto-assign product if omitted and only one genuine product exists
-        if (! $productId) {
-            $defaultProduct = Product::where('status', 'published')
-                ->where('name', 'not like', '%[Demo Placeholder]%')
-                ->first();
-            $productId = $defaultProduct?->id;
-        }
-
-        // Server-Side Profanity Moderation
+        // Server-side profanity moderation after verified purchase check
         $badWords = $this->profanityFilter->findProfanities($displayName, $title, $body);
-
-        $customerId = Auth::guard('customer')->id() ?? Auth::id() ?? $request->user()?->id;
-
         if (! empty($badWords)) {
-            // Log flagged attempt into rejected status for administrative visibility
-            $review = Review::create([
-                'customer_id' => $customerId,
-                'product_id' => $productId,
+            Review::create([
+                'customer_id' => $customer->id,
+                'product_id' => $product->id,
+                'order_id' => $qualifyingOrder->id,
                 'display_name' => $displayName,
                 'rating' => $rating,
                 'title' => $title,
                 'body' => $body,
                 'status' => 'rejected',
+                'is_verified_purchase' => true,
                 'admin_notes' => 'Automated filter blocked submission. Detected words: ' . implode(', ', $badWords),
             ]);
 
@@ -124,17 +265,18 @@ class ReviewController extends Controller
         }
 
         $review = Review::create([
-            'customer_id' => $customerId,
-            'product_id' => $productId,
+            'customer_id' => $customer->id,
+            'product_id' => $product->id,
+            'order_id' => $qualifyingOrder->id,
             'display_name' => $displayName,
             'rating' => $rating,
             'title' => $title,
             'body' => $body,
             'status' => 'pending',
+            'is_verified_purchase' => true,
             'sort_order' => 0,
         ]);
 
-        // Process any uploaded media files
         if ($request->hasFile('media')) {
             foreach ($request->file('media') as $file) {
                 if (! $file->isValid()) {
@@ -142,7 +284,7 @@ class ReviewController extends Controller
                 }
 
                 $extension = strtolower($file->getClientOriginalExtension());
-                $isVideo = in_array($extension, ['mp4', 'mov', 'webm']);
+                $isVideo = in_array($extension, ['mp4', 'mov', 'webm'], true);
                 $path = $file->store('reviews', 'public');
                 $publicUrl = '/storage/' . $path;
 
@@ -157,25 +299,36 @@ class ReviewController extends Controller
         }
 
         return response()->json([
-            'message' => 'Thank you for your feedback! Your review has been submitted and is awaiting administrator verification.',
-            'data' => $review->fresh(['media'])->toApiArray(),
+            'message' => 'Thank you for your feedback! Your verified purchase review has been submitted and is awaiting administrator verification.',
+            'data' => $review->fresh(['media', 'customer'])->toApiArray(),
         ], 201);
     }
 
-    public function myReviews(Request $request): JsonResponse
+    private function resolveTargetProduct(mixed $productId): ?Product
     {
-        $customer = $request->user('customer') ?? $request->user('web') ?? $request->user();
-        if (! $customer) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
+        if ($productId !== null && $productId !== '') {
+            return Product::where('id', (int) $productId)
+                ->where('status', 'published')
+                ->where('name', 'not like', '%[Demo Placeholder]%')
+                ->first();
         }
 
-        $reviews = Review::with(['media', 'product'])
-            ->where('customer_id', $customer->id)
+        return Product::where('status', 'published')
+            ->where('name', 'not like', '%[Demo Placeholder]%')
+            ->orderBy('id')
+            ->first();
+    }
+
+    private function findDeliveredOrdersForProduct(int $customerId, int $productId)
+    {
+        return Order::query()
+            ->where('customer_id', $customerId)
+            ->where('fulfillment_status', 'delivered')
+            ->whereNotIn('payment_status', ['failed', 'refunded'])
+            ->whereHas('items', function ($q) use ($productId): void {
+                $q->where('product_id', $productId);
+            })
             ->orderByDesc('created_at')
             ->get();
-
-        return response()->json([
-            'data' => $reviews->map(fn (Review $r) => $r->toApiArray())->values(),
-        ]);
     }
 }

@@ -28,8 +28,8 @@ export const colors = {
 } as const;
 
 export const typography = {
-  fontFamily: "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif",
-  fontFamilyHeading: "'Playfair Display', Georgia, serif",
+  fontFamily: "'Poppins', system-ui, -apple-system, sans-serif",
+  fontFamilyHeading: "'Times New Roman', Times, serif",
   sizes: {
     xs: '0.75rem',
     sm: '0.875rem',

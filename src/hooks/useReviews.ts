@@ -9,12 +9,21 @@ export function useReviews(filters?: ReviewFilters) {
   });
 }
 
+export function useReviewEligibility(productId?: string, enabled = true) {
+  return useQuery({
+    queryKey: ['review-eligibility', productId ?? 'default'],
+    queryFn: () => getReviewService().getEligibility(productId),
+    enabled,
+  });
+}
+
 export function useSubmitReview() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: ReviewSubmitData) => getReviewService().submit(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['review-eligibility'] });
       queryClient.invalidateQueries({ queryKey: ['admin-reviews'] });
     },
   });

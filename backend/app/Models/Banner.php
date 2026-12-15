@@ -18,6 +18,9 @@ class Banner extends Model
         'description',
         'desktop_image',
         'mobile_image',
+        'desktop_backup_image',
+        'mobile_backup_image',
+        'adaptation_report',
         'video_url',
         'poster_image',
         'focal_point',
@@ -39,6 +42,7 @@ class Banner extends Model
             'sort_order' => 'integer',
             'duration_seconds' => 'integer',
             'is_active' => 'boolean',
+            'adaptation_report' => 'array',
             'start_date' => 'datetime',
             'end_date' => 'datetime',
         ];
@@ -154,13 +158,20 @@ class Banner extends Model
     {
         $trimmed = ltrim(trim((string) ($path ?? '')), '/');
 
-        return str_starts_with($trimmed, 'banners/') || str_starts_with($trimmed, 'uploads/');
+        return str_starts_with($trimmed, 'banners/')
+            || str_starts_with($trimmed, 'products/')
+            || str_starts_with($trimmed, 'certificates/')
+            || str_starts_with($trimmed, 'botanicals/')
+            || str_starts_with($trimmed, 'doctor/')
+            || str_starts_with($trimmed, 'uploads/');
     }
 
     public function toApiArray(): array
     {
         $desktopUrl = self::resolveMediaUrl($this->desktop_image) ?? '';
         $mobileUrl = self::resolveMediaUrl($this->mobile_image) ?: $desktopUrl;
+        $desktopBackupUrl = self::resolveMediaUrl($this->desktop_backup_image);
+        $mobileBackupUrl = self::resolveMediaUrl($this->mobile_backup_image);
         $videoUrl = self::resolveMediaUrl($this->video_url);
         $posterUrl = self::resolveMediaUrl($this->poster_image);
 
@@ -178,6 +189,11 @@ class Banner extends Model
             'mobileImage' => $mobileUrl,
             'desktopImageUrl' => $desktopUrl,
             'mobileImageUrl' => $mobileUrl,
+            'desktopBackupImagePath' => $this->desktop_backup_image,
+            'desktopBackupImage' => $desktopBackupUrl,
+            'mobileBackupImagePath' => $this->mobile_backup_image,
+            'mobileBackupImage' => $mobileBackupUrl,
+            'adaptationReport' => $this->adaptation_report,
             'videoUrl' => $videoUrl,
             'posterImage' => $posterUrl,
             'focalPoint' => $this->focal_point ?? 'center center',

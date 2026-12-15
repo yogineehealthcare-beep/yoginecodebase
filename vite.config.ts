@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 import path from 'path';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss()],
   css: {
     // Isolate PostCSS config from parent directories (e.g. E:\postcss.config.js)
@@ -12,9 +12,17 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(import.meta.dirname, './src'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(import.meta.dirname, './src') },
+      ...(command === 'build'
+        ? [
+            {
+              find: /.*mock[\\/]mockRegistry(?:\.ts)?$/,
+              replacement: path.resolve(import.meta.dirname, './src/services/mock/mockRegistry.prod.ts'),
+            },
+          ]
+        : []),
+    ],
   },
   server: {
     host: true,
@@ -60,4 +68,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

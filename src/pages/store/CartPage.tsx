@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { ProductVisual } from '../../components/product';
 import { useProducts } from '../../hooks';
 import { useCartStore } from '../../stores';
-import { formatPrice } from '../../utils';
+import { calcDiscountPercent, formatPrice } from '../../utils';
 
 /**
  * Exact visual port of Horizons `apps/web/src/components/cart-content.tsx`
@@ -16,8 +16,6 @@ export const CartPage: React.FC = () => {
   const couponCode = useCartStore((s) => s.couponCode);
   const couponDiscountPaise = useCartStore((s) => s.couponDiscountPaise);
   const subtotalPaise = useCartStore((s) => s.subtotalPaise);
-  const shippingPaise = useCartStore((s) => s.shippingPaise);
-  const totalPaise = useCartStore((s) => s.totalPaise);
   const priceChanges = useCartStore((s) => s.priceChanges);
   const isLoading = useCartStore((s) => s.isLoading);
   const lastSyncedAt = useCartStore((s) => s.lastSyncedAt);
@@ -83,6 +81,8 @@ export const CartPage: React.FC = () => {
               const variant = l.variantId
                 ? prod?.variants.find((v) => v.id === l.variantId)
                 : undefined;
+              const unitMrp = variant ? variant.mrpPaise : prod?.mrpPaise ?? l.mrpPaise ?? l.pricePaise;
+              const unitDiscount = calcDiscountPercent(unitMrp, l.pricePaise);
               return (
                 <article className="cart-line" key={l.id}>
                   {prod?.images[0] ? (
@@ -92,15 +92,23 @@ export const CartPage: React.FC = () => {
                       <ProductVisual
                         name={prod?.name ?? 'Product'}
                         categoryId={prod?.categoryId}
-                        variantLabel={variant?.name}
+                        variantLabel={variant?.name?.trim() || undefined}
                       />
                     </div>
                   )}
 
                   <div>
                     <h2>{prod?.name ?? 'Ayurvedic Product'}</h2>
-                    <p>{variant?.name ?? 'Standard pack'}</p>
-                    <span>{formatPrice(l.pricePaise)}</span>
+                    {variant?.name?.trim() && <p>{variant.name.trim()}</p>}
+                    <div className="product-price-block">
+                      <span className="product-selling-price">{formatPrice(l.pricePaise)}</span>
+                      {unitMrp > l.pricePaise && unitDiscount > 0 && (
+                        <>
+                          <span className="product-mrp-price">{formatPrice(unitMrp)}</span>
+                          <span className="product-discount-badge">{unitDiscount}% OFF</span>
+                        </>
+                      )}
+                    </div>
                     <div className="quantity-controls">
                       <button
                         type="button"
@@ -170,25 +178,25 @@ export const CartPage: React.FC = () => {
                   type="text"
                   value={couponInput}
                   onChange={(e) => setCouponInput(e.target.value)}
-                  placeholder="Coupon code (WELCOME10)"
+                  placeholder="Enter offer code"
                   className="flex-1 bg-transparent border-b border-[var(--line)] py-2 text-xs focus:outline-none"
                 />
                 <button type="submit" className="text-xs underline">
-                  Apply
+                  Apply Code
                 </button>
               </form>
             )}
 
             <div className="flex justify-between text-xs mb-2">
-              <span>Shipping</span>
-              <span>{shippingPaise === 0 ? 'FREE' : formatPrice(shippingPaise)}</span>
+              <span>DTDC Delivery</span>
+              <span>Calculated at checkout by delivery PIN</span>
             </div>
             <div className="summary-total">
-              <span>Payable total</span>
-              <strong>{formatPrice(totalPaise)}</strong>
+              <span>Subtotal payable</span>
+              <strong>{formatPrice(Math.max(0, subtotalPaise - couponDiscountPaise))}</strong>
             </div>
 
-            <p>Delivery charges and any applicable taxes are confirmed at checkout.</p>
+            <p>Exact DTDC B2C Smart Express rate and estimated delivery duration are shown at checkout.</p>
             <button
               type="button"
               className="primary-button"

@@ -1,4 +1,4 @@
-import type { Review, ReviewStatus } from '../../types';
+import type { Customer, Order, Review, ReviewEligibility, ReviewStatus } from '../../types';
 import { delay, generateId } from '../../utils';
 import type {
   IAdminReviewService,
@@ -8,7 +8,7 @@ import type {
   ReviewsResponse,
 } from '../contracts';
 import { logAdminActivity } from './mockActivityLog';
-import { seedReviews } from './seedData';
+import { seedOrders, seedReviews } from './seedData';
 import { broadcastChange, getStored, setStored } from './storage';
 
 const KEY = 'reviews';
@@ -20,6 +20,26 @@ function loadReviews(): Review[] {
 function saveReviews(list: Review[]): void {
   setStored(KEY, list);
   broadcastChange('reviews');
+}
+
+function getMockCustomer(): Customer | null {
+  return getStored<Customer | null>('current_customer', null);
+}
+
+function getMockDeliveredOrderForProduct(customerId: string, productId: string): Order | undefined {
+  const orders = getStored<Order[]>('orders', seedOrders);
+  const allReviews = loadReviews();
+  return orders.find(
+    (o) =>
+      o.customerId === customerId &&
+      o.fulfillmentStatus === 'delivered' &&
+      o.paymentStatus !== 'failed' &&
+      o.paymentStatus !== 'refunded' &&
+      o.items.some((i) => i.productId === productId) &&
+      !allReviews.some(
+        (r) => r.customerId === customerId && r.productId === productId && r.orderId === o.id,
+      ),
+  );
 }
 
 export class MockReviewService implements IReviewService {
@@ -74,15 +94,81 @@ export class MockReviewService implements IReviewService {
     };
   }
 
+  async getEligibility(productId = 'prod-1'): Promise<ReviewEligibility> {
+    await delay(60);
+    const customer = getMockCustomer();
+    if (!customer) {
+      return {
+        authenticated: false,
+        eligible: false,
+        reason: 'login_required',
+        eligibleOrderId: null,
+      };
+    }
+
+    const orders = getStored<Order[]>('orders', seedOrders).filter(
+      (o) =>
+        o.customerId === customer.id &&
+        o.fulfillmentStatus === 'delivered' &&
+        o.paymentStatus !== 'failed' &&
+        o.paymentStatus !== 'refunded' &&
+        o.items.some((i) => i.productId === productId),
+    );
+
+    if (orders.length === 0) {
+      return {
+        authenticated: true,
+        eligible: false,
+        reason: 'purchase_required',
+        productId,
+        eligibleOrderId: null,
+      };
+    }
+
+    const eligibleOrder = getMockDeliveredOrderForProduct(customer.id, productId);
+    if (!eligibleOrder) {
+      return {
+        authenticated: true,
+        eligible: false,
+        reason: 'already_reviewed',
+        productId,
+        eligibleOrderId: null,
+      };
+    }
+
+    return {
+      authenticated: true,
+      eligible: true,
+      reason: 'eligible',
+      productId,
+      eligibleOrderId: eligibleOrder.id,
+    };
+  }
+
   async submit(data: ReviewSubmitData): Promise<Review> {
     await delay(200);
+    const customer = getMockCustomer();
+    if (!customer) {
+      throw new Error('Authentication required. Please sign in to submit a review.');
+    }
+
+    const targetProductId = data.productId || 'prod-1';
+    const eligibleOrder = getMockDeliveredOrderForProduct(customer.id, targetProductId);
+    if (!eligibleOrder) {
+      throw new Error(
+        'Verified purchase required: Only customers who have received a delivered order containing this product can submit a review.',
+      );
+    }
+
     const all = loadReviews();
     const now = new Date().toISOString();
 
     const review: Review = {
       id: `rev-${generateId().slice(0, 8)}`,
-      productId: data.productId || 'prod-1',
-      displayName: data.displayName,
+      productId: targetProductId,
+      customerId: customer.id,
+      orderId: eligibleOrder.id,
+      displayName: data.displayName || customer.name,
       rating: data.rating,
       title: data.title,
       body: data.body,
@@ -90,6 +176,7 @@ export class MockReviewService implements IReviewService {
       isFeatured: false,
       isPinned: false,
       isVerifiedBuyer: true,
+      isVerifiedPurchase: true,
       sortOrder: 0,
       media: [],
       createdAt: now,

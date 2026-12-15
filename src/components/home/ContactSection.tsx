@@ -1,18 +1,18 @@
 import React from 'react';
-import { ArrowUpRight, Mail, MapPin, Phone } from 'lucide-react';
+import { Building2, Mail, MapPin } from 'lucide-react';
 import { usePublicSettings } from '../../hooks';
 
-const InstagramIcon: React.FC<{ size?: number; className?: string }> = ({ size = 24, className }) => (
+const InstagramIcon: React.FC<{ size?: number }> = ({ size = 20 }) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth="2"
+    strokeWidth="1.9"
     strokeLinecap="round"
     strokeLinejoin="round"
-    className={className}
+    aria-hidden="true"
   >
     <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
     <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
@@ -20,100 +20,133 @@ const InstagramIcon: React.FC<{ size?: number; className?: string }> = ({ size =
   </svg>
 );
 
+const YoutubeIcon: React.FC<{ size?: number }> = ({ size = 21 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
+    <path d="m10 15 5-3-5-3v6Z" />
+  </svg>
+);
+
 export const ContactSection: React.FC = () => {
   const { data: settings } = usePublicSettings();
+  const cms = settings?.cmsConfig;
+  const channelsCfg = cms?.contactChannels;
+  const addrCfg = cms?.businessAddresses;
 
-  const email = settings?.contactEmail || settings?.businessEmail || 'yogineehealthcare@gmail.com';
-  const instagram =
+  const fallbackEmail =
+    settings?.contactEmail || settings?.businessEmail || 'yogineehealthcare@gmail.com';
+  const fallbackInstagram =
+    cms?.contactSection?.instagramUrl?.trim() ||
     settings?.instagramUrl ||
     'https://www.instagram.com/yoginee_bhringa_hair_oil?gwpx=ZDNlZDc0MzIxNw==';
-  const address =
-    settings?.manufacturer ||
-    settings?.businessAddress ||
-    'Shri Shailam Ayurvedic Pharmacy, Plot No. 111, The Nippani Co-operative Industrial Estate Ltd., Nippani - 591237';
+
+  const channels = [
+    {
+      key: 'youtube' as const,
+      label: 'YouTube',
+      url: channelsCfg?.youtube?.url?.trim() || '',
+      enabled: Boolean(channelsCfg?.youtube?.enabled),
+      sortOrder: channelsCfg?.youtube?.sortOrder ?? 1,
+      icon: <YoutubeIcon size={21} />,
+      external: true,
+    },
+    {
+      key: 'instagram' as const,
+      label: 'Instagram',
+      url: channelsCfg?.instagram?.url?.trim() || fallbackInstagram,
+      enabled: channelsCfg?.instagram?.enabled ?? true,
+      sortOrder: channelsCfg?.instagram?.sortOrder ?? 2,
+      icon: <InstagramIcon size={20} />,
+      external: true,
+    },
+    {
+      key: 'email' as const,
+      label: 'Email',
+      url: channelsCfg?.email?.url?.trim() || fallbackEmail,
+      enabled: channelsCfg?.email?.enabled ?? true,
+      sortOrder: channelsCfg?.email?.sortOrder ?? 3,
+      icon: <Mail size={20} />,
+      external: false,
+    },
+  ]
+    .filter((ch) => ch.enabled && ch.url.length > 0)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const officeLabel = addrCfg?.officeLabel?.trim() || 'Office';
+  const officeAddress =
+    addrCfg?.officeAddress?.trim() ||
+    'Unit 304, Third Floor, Indu Dreams Building, Kansal Hotel Road, Above Aero Showroom, Rajarampuri 3rd Lane, Kolhapur, Maharashtra, India.';
+  const officePin = addrCfg?.officePin?.trim() || '';
+
+  const pharmacyLabel = addrCfg?.pharmacyLabel?.trim() || 'Pharmacy';
+  const pharmacyName =
+    addrCfg?.pharmacyName?.trim() || 'M/s. Shri Shailam Ayurvedic Pharmacy';
+  const pharmacyAddress =
+    addrCfg?.pharmacyAddress?.trim() ||
+    'Plot No. 111, The Nippani Co-operative Industrial Estate Ltd., Nippani – 591237, Karnataka, India.';
 
   return (
-    <section className="contact-section" id="contact">
-      <div className="contact-grid">
-        <div className="contact-info-block">
-          <span className="eyebrow" style={{ color: 'var(--gold)', marginBottom: '14px' }}>
-            CONNECT WITH YOGINEE
+    <section className="contact-section" id="contact" aria-labelledby="contact-heading">
+      <div className="contact-compact-inner">
+        <div className="contact-icons-bar">
+          <span className="eyebrow" id="contact-heading">
+            CONNECT WITH US
           </span>
-          <h2>
-            Have a question about your <em>Ayurvedic ritual?</em>
-          </h2>
-          <p>
-            Whether you need guidance on using the 5-prong comb applicator cap, details about our compounding pharmacy in Nippani, or assistance with your order, we are here to support your wellness journey.
-          </p>
-
-          <div className="contact-cards-row">
-            <a href={`mailto:${email}`} className="contact-card-box">
-              <Mail size={24} />
-              <h4>Email Inquiries</h4>
-              <p>{email}</p>
-              <span style={{ fontSize: '12px', color: 'var(--gold)', marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                Write to us <ArrowUpRight size={14} />
-              </span>
-            </a>
-
-            <a
-              href={instagram}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="contact-card-box"
-            >
-              <InstagramIcon size={24} />
-              <h4>Follow on Instagram</h4>
-              <p>@yoginee_bhringa_hair_oil</p>
-              <span style={{ fontSize: '12px', color: 'var(--gold)', marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                View community posts <ArrowUpRight size={14} />
-              </span>
-            </a>
-          </div>
+          {channels.length > 0 && (
+            <div className="contact-icons-row" role="list">
+              {channels.map((ch) => {
+                const href =
+                  ch.key === 'email' && !ch.url.startsWith('mailto:')
+                    ? `mailto:${ch.url}`
+                    : ch.url;
+                return (
+                  <a
+                    key={ch.key}
+                    href={href}
+                    target={ch.external ? '_blank' : undefined}
+                    rel={ch.external ? 'noopener noreferrer' : undefined}
+                    aria-label={ch.label}
+                    title={ch.label}
+                    className="contact-icon-btn"
+                  >
+                    {ch.icon}
+                  </a>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div
-          style={{
-            background: '#2b2925',
-            border: '1px solid #3f3c36',
-            padding: '36px',
-            borderRadius: '4px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-          }}
-        >
-          <div>
-            <span className="eyebrow" style={{ color: '#9e927c', marginBottom: '8px' }}>
-              PHARMACY &amp; COMPOUNDING HEADQUARTERS
-            </span>
-            <h3 style={{ fontFamily: 'Cormorant Garamond, serif', fontSize: '26px', color: 'var(--chalk)', marginBottom: '16px' }}>
-              Shri Shailam Ayurvedic Pharmacy
-            </h3>
-
-            <div style={{ display: 'grid', gap: '16px', color: '#c4bfb4', fontSize: '15px' }}>
-              <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                <MapPin size={20} color="var(--gold)" style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>{address}</span>
-              </div>
-              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                <Phone size={18} color="var(--gold)" style={{ flexShrink: 0 }} />
-                <span>Customer Care &amp; WhatsApp: +91 94220 00000</span>
-              </div>
+        <div className="contact-addresses-grid">
+          <article className="contact-address-card">
+            <div className="contact-address-head">
+              <Building2 size={15} aria-hidden="true" />
+              <strong>{officeLabel}</strong>
             </div>
-          </div>
+            <p>
+              {officeAddress}
+              {officePin ? ` PIN: ${officePin}` : ''}
+            </p>
+          </article>
 
-          <div
-            style={{
-              borderTop: '1px solid #434039',
-              paddingTop: '20px',
-              marginTop: '30px',
-              fontSize: '13px',
-              color: '#8e887d',
-            }}
-          >
-            Dispatch schedule: Monday to Saturday, 9:00 AM – 6:00 PM IST. Shipped securely across India via insured courier partners.
-          </div>
+          <article className="contact-address-card">
+            <div className="contact-address-head">
+              <MapPin size={15} aria-hidden="true" />
+              <strong>{pharmacyLabel}</strong>
+            </div>
+            <p className="contact-address-sub">{pharmacyName}</p>
+            <p>{pharmacyAddress}</p>
+          </article>
         </div>
       </div>
     </section>

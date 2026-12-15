@@ -2,12 +2,14 @@
 
 use App\Http\Controllers\Web\AdminGoogleAuthController;
 use App\Http\Controllers\Web\GoogleAuthController;
+use App\Services\SeoMetadataService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
+Route::get('/', function (Request $request) {
     $spa = public_path('spa.html');
     if (is_file($spa)) {
-        return response()->file($spa);
+        return app(SeoMetadataService::class)->renderSpaWithSeo($request, $spa);
     }
 
     return response()->json([
@@ -30,10 +32,10 @@ Route::middleware('throttle:admin-google-oauth')->group(function (): void {
 });
 
 // Production single-origin React SPA fallback (when dist assets are bundled in public/spa.html)
-Route::get('/{any}', function () {
+Route::get('/{any}', function (Request $request) {
     $spa = public_path('spa.html');
     if (is_file($spa)) {
-        return response()->file($spa);
+        return app(SeoMetadataService::class)->renderSpaWithSeo($request, $spa);
     }
 
     abort(404);

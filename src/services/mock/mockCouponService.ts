@@ -17,6 +17,18 @@ function saveCoupons(list: Coupon[]): void {
 }
 
 export class MockCouponService implements ICouponService, IAdminCouponService {
+  async getActive(): Promise<Coupon[]> {
+    await delay(100);
+    const now = Date.now();
+    return loadCoupons().filter(
+      (c) =>
+        c.isActive &&
+        c.usedCount < c.usageLimit &&
+        (!c.startDate || new Date(c.startDate).getTime() <= now) &&
+        (!c.expiryDate || new Date(c.expiryDate).getTime() >= now),
+    );
+  }
+
   async validate(
     code: string,
     subtotalPaise: Paise,

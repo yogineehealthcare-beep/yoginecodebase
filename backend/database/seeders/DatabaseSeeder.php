@@ -8,6 +8,13 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->isProduction()) {
+            $this->call(ProductionSeeder::class);
+
+            return;
+        }
+
         $this->call(CatalogSeeder::class);
+        $this->call(BotanicalAndDoctorSeeder::class);
     }
 }

@@ -14,12 +14,13 @@ async function run() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
 
   const viewports = [
-    { name: '1920x1080', width: 1920, height: 1080 },
-    { name: '1440x900', width: 1440, height: 900 },
-    { name: '1366x768', width: 1366, height: 768 },
-    { name: '768x1024', width: 768, height: 1024 },
-    { name: '390x844', width: 390, height: 844 },
-    { name: '320x700', width: 320, height: 700 },
+    { name: '1440x900', width: 1440, height: 900, mobile: false },
+    { name: '1024x768', width: 1024, height: 768, mobile: false },
+    { name: '768x1024', width: 768, height: 1024, mobile: false },
+    { name: '430x932', width: 430, height: 932, mobile: true },
+    { name: '390x844', width: 390, height: 844, mobile: true },
+    { name: '360x800', width: 360, height: 800, mobile: true },
+    { name: '320x700', width: 320, height: 700, mobile: true },
   ];
 
   const consoleErrors = [];
@@ -85,6 +86,28 @@ async function run() {
         `Clickable link must span full Banner 1 area at ${vp.name}`,
       );
       assert.strictEqual(heroCheck.objectFit, 'cover', `Hero image object-fit must be cover at ${vp.name}`);
+
+      if (vp.mobile) {
+        assert.ok(
+          heroCheck.heroHeight >= 300 && heroCheck.heroHeight <= 380,
+          `Mobile Banner 1 height must be 300-380px (got ${heroCheck.heroHeight}px) at ${vp.name}`,
+        );
+        const collectionVisible = await page.evaluate((vh) => {
+          const heading = document.querySelector('#collection .section-heading h2');
+          if (!heading) return { visible: false, top: -1 };
+          const r = heading.getBoundingClientRect();
+          return { visible: r.top < vh, top: Math.round(r.top) };
+        }, vp.height);
+        assert.ok(
+          collectionVisible.visible,
+          `Product heading must appear inside initial mobile viewport (top=${collectionVisible.top}, vh=${vp.height}) at ${vp.name}`,
+        );
+      } else {
+        assert.ok(
+          heroCheck.heroHeight >= vp.height - 2,
+          `Desktop/tablet hero should remain full viewport (got ${heroCheck.heroHeight} vs ${vp.height}) at ${vp.name}`,
+        );
+      }
 
       // Capture above-the-fold hero screenshot
       await page.screenshot({
@@ -298,7 +321,7 @@ async function run() {
     const addBtn = cartPage.locator('.buy-row button.primary-button').first();
     await addBtn.click();
     // Instant check (< 250ms) before 600ms server delay finishes!
-    await cartPage.waitForSelector('.buy-row button.primary-button:has-text("Added to your bag")', { timeout: 250 });
+    await cartPage.waitForSelector('.buy-row button.primary-button:has-text("Added to Cart")', { timeout: 250 });
     const instantMs = Date.now() - tStart;
     const badgeCount = await cartPage.locator('.bag span').innerText();
     console.log(`  ✓ Instant optimistic UI feedback in ${instantMs}ms (header bag count: ${badgeCount})`);
@@ -323,7 +346,7 @@ async function run() {
     const btnTextAfterRollback = await addBtn.innerText();
     console.log(`  ✓ After failed server request -> rolled back count=${badgeAfterRollback}, button="${btnTextAfterRollback}"`);
     assert.strictEqual(badgeAfterRollback, '1', 'Failed request must roll back optimistic header bag count to 1');
-    assert.ok(btnTextAfterRollback.includes('Add to bag'), 'Failed request must roll back optimistic button text');
+    assert.ok(btnTextAfterRollback.toLowerCase().includes('add to cart'), 'Failed request must roll back optimistic button text');
 
     // Verify cart survives refresh
     await cartPage.unroute('**/api/v1/cart/items');

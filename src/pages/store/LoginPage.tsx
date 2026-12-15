@@ -26,7 +26,11 @@ export const LoginPage: React.FC = () => {
   const [linkPassword, setLinkPassword] = useState('');
   const [showLinkPass, setShowLinkPass] = useState(false);
 
-  const from = (location.state as { from?: string } | null)?.from ?? '/account';
+  const rawRedirect = searchParams.get('redirect');
+  const safeRedirect =
+    rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : null;
+  const from = safeRedirect ?? (location.state as { from?: string } | null)?.from ?? '/account';
+  const signupUrl = safeRedirect ? `/signup?redirect=${encodeURIComponent(safeRedirect)}` : '/signup';
   const oauthError = searchParams.get('oauth_error');
   const linkGoogle = searchParams.get('link_google') === '1';
 
@@ -255,11 +259,14 @@ export const LoginPage: React.FC = () => {
               </svg>
               <span>Continue with Google</span>
             </button>
+            <p className="text-[11px] text-center text-[#7f7468]">
+              New or returning customer? Sign in or register seamlessly with Google.
+            </p>
           </form>
 
           <p className="auth-switch">
             New to YOGINEE?{' '}
-            <Link to="/signup" className="text-link">
+            <Link to={signupUrl} className="text-link">
               Create an account
             </Link>
           </p>
